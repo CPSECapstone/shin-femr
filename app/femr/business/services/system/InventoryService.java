@@ -451,6 +451,17 @@ public class InventoryService implements IInventoryService {
             csvFormatErrorsArrayList.add(ex.getMessage());
         }
 
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            if (isMedicationValid(name) && nameCounts.get(name) > 1) {
+                row.getMedicationCellItem().setCellError(DUPLICATE_MEDICATION_ERROR);
+            }
+        }
         // Cache the representations for each parsed row
         csvImportCacheRepository.setCache(csvImportRowItemsArrayList);
 
@@ -466,6 +477,9 @@ public class InventoryService implements IInventoryService {
 
         return response;
     }
+
+    private static final String DUPLICATE_MEDICATION_ERROR =
+            "Duplicate medication names detected. Combine these rows or give each medication a different name.";
 
     @Override
     public ServiceResponse<CSVImportItem> submitCSV(int tripId, CurrentUser currentUser, CSVSubmitItem csvSubmitItem) {
@@ -487,6 +501,15 @@ public class InventoryService implements IInventoryService {
             iMedicationInventoryByFullname.put(medHelper.getFullName().trim(), med);
         }
 
+        // Count final names before saving anything, including edits and excluding removed rows.
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportCacheRepository.getCache()) {
+            if (deletions.contains(row.getRecordNumber())) continue;
+            CSVSubmitEditItem edit = edits.get(row.getRecordNumber());
+            String name = edit != null && edit.getMedication() != null
+                    ? edit.getMedication() : row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
         for (CSVImportRowItem rowItem : csvImportCacheRepository.getCache()) {
             long recordNumber = rowItem.getRecordNumber();
             if (deletions.contains(recordNumber)) {
@@ -523,6 +546,10 @@ public class InventoryService implements IInventoryService {
                 }
             }
 
+            // Recheck even unchanged names so removing/renaming another row clears stale duplicate errors.
+            String finalName = medicationCellItem.getValue();
+            medicationCellItem.setCellError(!isMedicationValid(finalName) ? "Invalid medication"
+                    : nameCounts.getOrDefault(finalName, 0) > 1 ? DUPLICATE_MEDICATION_ERROR : null);
             // Validate there are no issues with the medication and quantity values before proceeding
             if (medicationCellItem.getCellError() != null || quantityCellItem.getCellError() != null) {
                 rowItem.setRowSubmitError(null);

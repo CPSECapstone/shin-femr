@@ -188,6 +188,9 @@
 .inventory-import-preview__invalid { border: 2px solid #c62828 !important; background: #ffebee !important; }
 .inventory-import-preview__error { display: block; color: #c62828; font-size: .85em; margin-top: .25rem; }
 .inventory-import-preview__removed { opacity: .5; text-decoration: line-through; }
+.inventory-import-preview__row-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.inventory-import-preview__status { display: inline-flex; align-items: center; justify-content: center; width: 20px; flex: 0 0 20px; line-height: 1; color: #16803c; font-size: 20px; font-weight: bold; }
+.inventory-import-preview__status--invalid { color: #d71920; }
 .inventory-import-preview__client-error { color: #c62828; min-height: 1.25em; }
 .inventory-import-preview__actions { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1rem; }
 .inventory-import-preview__actions form { margin: 0; }
