@@ -91,6 +91,18 @@ public class InventoryServiceTest {
         cacheOrder.verifyNoMoreInteractions();
     }
 
+    @Test public void blankQuantityHasRequiredMessage() throws Exception {
+        CSVImportItem result = parseCSVContent("Medication,Quantity\nDemo,\n");
+        assertEquals("Quantity is required.", result.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        stubExistingInventory();
+        stubCache(createRow(1L, "Demo", "10"));
+        CSVSubmitItem submission = new CSVSubmitItem();
+        submission.addToEdits(1L, createEdit("Demo", "   "));
+        CSVImportItem submitted = submitCSV(submission);
+        assertEquals("Quantity is required.", submitted.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        verify(medicationRepository, never()).saveMedicationInventory(any());
+    }
+
     @Test
     public void testParseCSVEmptyMedication() throws Exception {
         CSVImportItem result = parseCSVContent("Medication,Quantity\n,25\n");
@@ -179,6 +191,8 @@ public class InventoryServiceTest {
         CSVImportItem result = submitCSV(new CSVSubmitItem());
 
         assertEquals(2, result.getMedicationsAdded());
+        assertEquals("Aspirin — quantity added: 25\nIbuprofen — quantity added: 10", result.getAddedDetails());
+        assertEquals("", result.getUpdatedDetails());
         assertEquals(0, result.getMedicationsUpdated());
         assertEquals(2, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());
@@ -209,6 +223,8 @@ public class InventoryServiceTest {
 
         assertEquals(0, result.getMedicationsAdded());
         assertEquals(1, result.getMedicationsUpdated());
+        assertEquals("Aspirin — quantity added: 25 (before: 5, after: 30)", result.getUpdatedDetails());
+        assertEquals("", result.getAddedDetails());
         assertEquals(1, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());
 
@@ -455,6 +471,7 @@ public class InventoryServiceTest {
         assertFalse(response.hasErrors());
         // Only the row that saved successfully counts as added
         assertEquals(1, response.getResponseObject().getNumberOfRowsAdded());
+        assertEquals("Ibuprofen — quantity added: 10", response.getResponseObject().getAddedDetails());
         ArrayList<CSVImportRowItem> remainingRows = response.getResponseObject().getCSVImportRowItems();
         assertEquals(Collections.singletonList(failingRow), remainingRows);
         assertEquals("[save failed]", failingRow.getRowSubmitError());

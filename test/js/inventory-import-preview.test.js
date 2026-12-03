@@ -103,6 +103,17 @@ test('removing the last row still cancels', () => {
     assert.equal(state.canceled, true);
 });
 
+test('missing quantity is distinct from a nonnumeric quantity', () => {
+    const { rows } = preview([['Demo', '']]);
+    assert.equal(rows[0].quantityError.textContent, 'Quantity is required.');
+    rows[0].quantity.value = '   '; rows[0].quantity.fire('input');
+    assert.equal(rows[0].quantityError.textContent, 'Quantity is required.');
+    rows[0].quantity.value = 'ten'; rows[0].quantity.fire('input');
+    assert.equal(rows[0].quantityError.textContent, 'Please enter a valid whole number');
+    rows[0].quantity.value = '0'; rows[0].quantity.fire('input');
+    assert.equal(rows[0].quantityError.textContent, '');
+});
+
 test('errors come first and scattered duplicate groups stay together', () => {
     const state = preview([['Normal', '67'], ['A', '10'], ['B', '20'], ['Bad', 'ten'],
         ['A', '30'], ['Fine', '9'], ['B', '40'], ['A', '50']]);

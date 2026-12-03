@@ -29,7 +29,8 @@
             var quantityValid = validQuantity(quantity.value);
             var medicationValid = medication.value.length > 0 && !duplicate;
             updateField(medication, medicationValid, duplicate ? duplicateMessage : 'Medication name is required.');
-            updateField(quantity, quantityValid, 'Please enter a valid whole number');
+            updateField(quantity, quantityValid, quantity.value.trim().length === 0
+                    ? 'Quantity is required.' : 'Please enter a valid whole number');
             row.querySelector('.preview-combine').style.display = duplicate ? 'inline-block' : 'none';
             // A save failure cannot be cleared by checking the field values in the browser.
             var saveError = row.querySelector('[data-preview-submit-error]');

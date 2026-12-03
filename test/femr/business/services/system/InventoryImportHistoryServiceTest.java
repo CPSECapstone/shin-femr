@@ -29,7 +29,17 @@ public class InventoryImportHistoryServiceTest {
         String schema = migration.split("# --- !Downs")[0].replace("# --- !Ups", "")
                 .replace("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", "").trim();
         try (Statement statement = keepAlive.createStatement()) { statement.execute(schema); }
+        String detailsMigration = new String(Files.readAllBytes(Paths.get("conf/evolutions/default/130.sql")), StandardCharsets.UTF_8);
+        try (Statement statement = keepAlive.createStatement()) {
+            statement.execute(detailsMigration.split("# --- !Downs")[0].replace("# --- !Ups", "").trim());
+        }
         database = mock(Database.class);
+        String successMigration = new String(Files.readAllBytes(Paths.get("conf/evolutions/default/131.sql")), StandardCharsets.UTF_8);
+        try (Statement statement = keepAlive.createStatement()) {
+            for (String sql : successMigration.split("# --- !Downs")[0].replace("# --- !Ups", "").split(";")) {
+                if (!sql.trim().isEmpty()) statement.execute(sql.trim());
+            }
+        }
         when(database.getConnection()).thenAnswer(call -> DriverManager.getConnection(url));
         history = new InventoryImportHistoryService(database);
         user = mock(CurrentUser.class);
@@ -42,12 +52,16 @@ public class InventoryImportHistoryServiceTest {
     @Test public void persistsCountsUploaderFilenameAndUploadTime() throws Exception {
         InventoryImportResponse result = new InventoryImportResponse();
         result.complete(2, 3);
+        result.setMedicationDetails("Demo — quantity added: 67", "Existing — quantity added: 20");
         history.record(1, user, "C:/uploads/demo.csv", uploadedAt, result);
-        InventoryImportHistoryItem item = new InventoryImportHistoryService(database).list(1, 1).get(0);
+        InventoryImportHistoryItem item = new InventoryImportHistoryService(database).list(1).get(0);
         assertEquals("CSV Tester", item.getUploadedBy());
         assertEquals("demo.csv", item.getFilename());
         assertEquals("2026-11-12 12:30 UTC", item.getUploadedAt());
         assertTrue(item.getSuccessful());
+        assertEquals("Demo — quantity added: 67", item.getAddedDetails());
+        assertEquals("Existing — quantity added: 20", item.getUpdatedDetails());
+        assertNull(item.getErrorDetails());
         assertEquals("Successful", item.getOutcome());
         assertEquals(Integer.valueOf(2), item.getAdded());
         assertEquals(Integer.valueOf(3), item.getUpdated());
@@ -55,10 +69,14 @@ public class InventoryImportHistoryServiceTest {
     @Test public void partialSubmissionKeepsSavedCounts() throws Exception {
         InventoryImportResponse result = new InventoryImportResponse();
         result.complete(2, 3);
+        result.setMedicationDetails("New — quantity added: 5", "Existing — quantity added: 10");
         result.addError("import", "failed");
         history.record(1, user, "partial.csv", uploadedAt, result);
-        InventoryImportHistoryItem item = history.list(1, 1).get(0);
+        InventoryImportHistoryItem item = history.list(1).get(0);
         assertFalse(item.getSuccessful());
+        assertEquals("New — quantity added: 5", item.getAddedDetails());
+        assertEquals("Existing — quantity added: 10", item.getUpdatedDetails());
+        assertEquals("failed", item.getErrorDetails());
         assertEquals("Partially successful", item.getOutcome());
         assertEquals(Integer.valueOf(2), item.getAdded());
         assertEquals(Integer.valueOf(3), item.getUpdated());
@@ -67,7 +85,7 @@ public class InventoryImportHistoryServiceTest {
         ServiceResponse<String> result = new ServiceResponse<>();
         result.addError("import", "failed");
         history.record(1, user, null, uploadedAt, result);
-        InventoryImportHistoryItem item = history.list(1, 1).get(0);
+        InventoryImportHistoryItem item = history.list(1).get(0);
         assertEquals("Failed", item.getOutcome());
         assertNull(item.getAdded());
         assertNull(item.getUpdated());
@@ -78,21 +96,39 @@ public class InventoryImportHistoryServiceTest {
         result.complete(0, 0);
         result.addError("import", "invalid rows");
         history.record(1, user, "invalid.csv", uploadedAt, result);
-        InventoryImportHistoryItem item = history.list(1, 1).get(0);
+        InventoryImportHistoryItem item = history.list(1).get(0);
         assertEquals("Failed", item.getOutcome());
         assertEquals(Integer.valueOf(0), item.getAdded());
         assertEquals(Integer.valueOf(0), item.getUpdated());
     }
-    @Test public void filtersTripAndPaginatesNewestFirst() throws Exception {
+    @Test public void savesMultipleFailureReasonsAndSupportsOldEntries() throws Exception {
+        ServiceResponse<String> result = new ServiceResponse<>();
+        result.addError("row4", "Row 4 failed: Please enter a valid whole number.");
+        result.addError("row5", "Row 5 failed: Duplicate medication names detected.");
+        history.record(1, user, "errors.csv", uploadedAt, result);
+        String details = history.list(1).get(0).getErrorDetails();
+        assertTrue(details.contains("Row 4 failed: Quantity was not a valid whole number."));
+        assertTrue(details.contains("Row 5 failed: Duplicate medication names detected."));
+        try (Statement statement = keepAlive.createStatement()) {
+            statement.executeUpdate("UPDATE inventory_import_history SET error_details=NULL");
+        }
+        assertNull(history.list(1).get(0).getErrorDetails());
+    }
+    @Test public void keepsOnlyLatest25PerTripInDatabase() throws Exception {
         ServiceResponse<String> result = new ServiceResponse<>();
         result.addError("import", "failed");
         history.record(2, user, "other.csv", uploadedAt, result);
         for (int i = 0; i < 27; i++) history.record(1, user, "file" + i + ".csv", uploadedAt, result);
-        List<InventoryImportHistoryItem> first = history.list(1, 1);
-        assertEquals(26, first.size()); // One extra row determines whether Next is displayed.
+        List<InventoryImportHistoryItem> first = history.list(1);
+        assertEquals(25, first.size());
         assertEquals("file26.csv", first.get(0).getFilename());
-        assertEquals(2, history.list(1, 2).size());
-        assertEquals("file1.csv", history.list(1, 2).get(0).getFilename());
-        assertTrue(history.list(3, 1).isEmpty());
+        assertEquals("file2.csv", first.get(24).getFilename());
+        assertEquals("other.csv", history.list(2).get(0).getFilename());
+        try (Statement statement = keepAlive.createStatement();
+             ResultSet count = statement.executeQuery("SELECT COUNT(*) FROM inventory_import_history WHERE trip_id=1")) {
+            assertTrue(count.next());
+            assertEquals(25, count.getInt(1));
+        }
+        assertTrue(history.list(3).isEmpty());
     }
 }
