@@ -188,9 +188,26 @@
 .inventory-import-preview__invalid { border: 2px solid #c62828 !important; background: #ffebee !important; }
 .inventory-import-preview__error { display: block; color: #c62828; font-size: .85em; margin-top: .25rem; }
 .inventory-import-preview__removed { opacity: .5; text-decoration: line-through; }
+.inventory-import-preview__row-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.inventory-import-preview__status { display: inline-flex; align-items: center; justify-content: center; width: 20px; flex: 0 0 20px; line-height: 1; color: #16803c; font-size: 20px; font-weight: bold; }
+.inventory-import-preview__status--invalid { color: #d71920; }
 .inventory-import-preview__client-error { color: #c62828; min-height: 1.25em; }
 .inventory-import-preview__actions { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1rem; }
 .inventory-import-preview__actions form { margin: 0; }
+.inventory-import-history__details { overflow-wrap: anywhere; min-width: 180px; max-width: 360px; margin-top: .5rem; }
+.inventory-import-history__reason { white-space: pre-wrap; margin: 0 0 1rem; }
+.inventory-import-history__reason:last-child { margin-bottom: 0; }
+.inventory-import-history__medication-detail { text-transform: capitalize; }
+.inventory-import-history__toggle { color: #2454c6; text-decoration: underline; cursor: pointer; }
+.inventory-import-history__toggle:hover { color: #173b91; }
+.inventory-import-history__button { border: 0; padding: 0; background: transparent; font: inherit; }
+.inventory-import-history__columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 12px; }
+.inventory-import-history__columns section { min-width: 0; overflow-wrap: anywhere; }
+.inventory-import-history__columns h3 { font-size: 18px; font-weight: bold; margin: 0 0 12px; }
+@media (max-width: 700px) { .inventory-import-history__columns { grid-template-columns: 1fr; } }
+.admin-table .inventory-import-history__success > td { background-color: #e5f6e9; }
+.admin-table .inventory-import-history__partial > td { background-color: #fff4cc; }
+.admin-table .inventory-import-history__failed > td { background-color: #fde8e8; }
 
 #inventoryTable th{
 

@@ -91,6 +91,18 @@ public class InventoryServiceTest {
         cacheOrder.verifyNoMoreInteractions();
     }
 
+    @Test public void blankQuantityHasRequiredMessage() throws Exception {
+        CSVImportItem result = parseCSVContent("Medication,Quantity\nDemo,\n");
+        assertEquals("Quantity is required.", result.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        stubExistingInventory();
+        stubCache(createRow(1L, "Demo", "10"));
+        CSVSubmitItem submission = new CSVSubmitItem();
+        submission.addToEdits(1L, createEdit("Demo", "   "));
+        CSVImportItem submitted = submitCSV(submission);
+        assertEquals("Quantity is required.", submitted.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        verify(medicationRepository, never()).saveMedicationInventory(any());
+    }
+
     @Test
     public void testParseCSVEmptyMedication() throws Exception {
         CSVImportItem result = parseCSVContent("Medication,Quantity\n,25\n");
@@ -179,6 +191,8 @@ public class InventoryServiceTest {
         CSVImportItem result = submitCSV(new CSVSubmitItem());
 
         assertEquals(2, result.getMedicationsAdded());
+        assertEquals("Aspirin — quantity added: 25\nIbuprofen — quantity added: 10", result.getAddedDetails());
+        assertEquals("", result.getUpdatedDetails());
         assertEquals(0, result.getMedicationsUpdated());
         assertEquals(2, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());
@@ -209,6 +223,8 @@ public class InventoryServiceTest {
 
         assertEquals(0, result.getMedicationsAdded());
         assertEquals(1, result.getMedicationsUpdated());
+        assertEquals("Aspirin — quantity added: 25 (before: 5, after: 30)", result.getUpdatedDetails());
+        assertEquals("", result.getAddedDetails());
         assertEquals(1, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());
 
@@ -238,27 +254,80 @@ public class InventoryServiceTest {
     }
 
     @Test
-    public void testSubmitCSVDuplicateNewMedicationCreatedOnce() {
+    public void duplicateRowsStayWhileUniqueRowsSave() {
         stubExistingInventory();
-        stubCache(createRow(1L, "Aspirin", "25"), createRow(2L, "Aspirin", "10"));
-        IMedication aspirin = stubNewMedication(1, "Aspirin");
-        IMedicationInventory aspirinInventory = stubInventoryCreation(aspirin, 25);
-        // Not in the inventory for the first row's lookup, present afterwards
-        when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID))
-                .thenReturn(null)
-                .thenReturn(aspirinInventory);
+        CSVImportRowItem first = createRow(1L, "Aspirin", "25");
+        CSVImportRowItem second = createRow(2L, "Aspirin", "10");
+        CSVImportRowItem third = createRow(3L, "Aspirin", "5");
+        stubCache(first, second, third, createRow(4L, "Ibuprofen", "10"));
+        IMedication ibuprofen = stubNewMedication(2, "Ibuprofen");
+        stubInventoryCreation(ibuprofen, 10);
         stubSaveReturnsArgument();
-
         CSVImportItem result = submitCSV(new CSVSubmitItem());
-
         assertEquals(1, result.getMedicationsAdded());
-        assertEquals(0, result.getMedicationsUpdated());
-        assertEquals(2, result.getNumberOfRowsAdded());
+        assertEquals(Arrays.asList(first, second, third), result.getCSVImportRowItems());
+        for (CSVImportRowItem row : result.getCSVImportRowItems()) {
+            assertTrue(row.getMedicationCellItem().getCellError().contains("Duplicate medication"));
+        }
+        verify(medicationRepository, never()).createNewMedication("Aspirin");
+    }
+
+    @Test
+    public void parseFlagsEveryDuplicate() throws Exception {
+        CSVImportItem result = parseCSVContent("Medication,Quantity\nAspirin,25\nAspirin,10\nAspirin,5\n");
+        for (CSVImportRowItem row : result.getCSVImportRowItems()) {
+            assertTrue(row.getMedicationCellItem().getCellError().contains("Duplicate medication"));
+        }
+    }
+
+    @Test
+    public void combiningRowsSavesSummedQuantityOnce() {
+        stubExistingInventory();
+        CSVImportRowItem first = createRow(1L, "Aspirin", "25");
+        first.getMedicationCellItem().setCellError("Duplicate medication");
+        stubCache(first, createRow(2L, "Aspirin", "10"), createRow(3L, "Aspirin", "5"));
+        IMedication aspirin = stubNewMedication(1, "Aspirin");
+        stubInventoryCreation(aspirin, 40);
+        stubSaveReturnsArgument();
+        CSVSubmitItem submission = new CSVSubmitItem();
+        submission.addToEdits(1L, createEdit("Aspirin", "40"));
+        submission.addToDeletions(2L);
+        submission.addToDeletions(3L);
+        CSVImportItem result = submitCSV(submission);
         assertTrue(result.getCSVImportRowItems().isEmpty());
-        verify(medicationRepository, times(1)).createNewMedication("Aspirin");
-        verify(dataModelMapper, times(1)).createMedicationInventory(anyInt(), anyInt(), anyInt(), anyInt());
-        verify(aspirinInventory).setQuantityCurrent(35);
-        verify(medicationRepository, times(2)).saveMedicationInventory(aspirinInventory);
+        assertEquals(1, result.getMedicationsAdded());
+        verify(medicationRepository, times(1)).saveMedicationInventory(any());
+        verify(dataModelMapper).createMedicationInventory(40, 40, 1, TRIP_ID);
+    }
+
+    @Test
+    public void editedNamesAreCheckedBeforeAnyRowsSave() {
+        stubExistingInventory();
+        stubCache(createRow(1L, "Aspirin", "25"), createRow(2L, "Ibuprofen", "10"));
+        CSVSubmitItem submission = new CSVSubmitItem();
+        submission.addToEdits(2L, createEdit("Aspirin", "10"));
+        CSVImportItem result = submitCSV(submission);
+        assertEquals(2, result.getCSVImportRowItems().size());
+        assertEquals(0, result.getMedicationsAdded());
+        verify(medicationRepository, never()).createNewMedication(anyString());
+    }
+
+    @Test
+    public void renamingDuplicateClearsBothErrors() {
+        stubExistingInventory();
+        CSVImportRowItem first = createRow(1L, "Aspirin", "25");
+        CSVImportRowItem second = createRow(2L, "Aspirin", "10");
+        first.getMedicationCellItem().setCellError("Duplicate medication");
+        second.getMedicationCellItem().setCellError("Duplicate medication");
+        stubCache(first, second);
+        stubInventoryCreation(stubNewMedication(1, "Aspirin"), 25);
+        stubInventoryCreation(stubNewMedication(2, "Ibuprofen"), 10);
+        stubSaveReturnsArgument();
+        CSVSubmitItem submission = new CSVSubmitItem();
+        submission.addToEdits(2L, createEdit("Ibuprofen", "10"));
+        CSVImportItem result = submitCSV(submission);
+        assertTrue(result.getCSVImportRowItems().isEmpty());
+        assertEquals(2, result.getMedicationsAdded());
     }
 
     @Test
@@ -402,6 +471,7 @@ public class InventoryServiceTest {
         assertFalse(response.hasErrors());
         // Only the row that saved successfully counts as added
         assertEquals(1, response.getResponseObject().getNumberOfRowsAdded());
+        assertEquals("Ibuprofen — quantity added: 10", response.getResponseObject().getAddedDetails());
         ArrayList<CSVImportRowItem> remainingRows = response.getResponseObject().getCSVImportRowItems();
         assertEquals(Collections.singletonList(failingRow), remainingRows);
         assertEquals("[save failed]", failingRow.getRowSubmitError());

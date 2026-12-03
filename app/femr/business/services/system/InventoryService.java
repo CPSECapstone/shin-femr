@@ -432,7 +432,8 @@ public class InventoryService implements IInventoryService {
                 String quantityValue = record.get("Quantity");
                 String quantityCellError = null;
                 if (!isQuantityValid(quantityValue)) {
-                    quantityCellError = "Invalid quantity";
+                    quantityCellError = quantityValue == null || quantityValue.trim().isEmpty()
+                            ? "Quantity is required." : "Invalid quantity";
                 }
                 CSVImportCellItem quantityCellItem = itemModelMapper.createCSVImportCellItem(quantityValue, quantityCellError);
 
@@ -451,6 +452,17 @@ public class InventoryService implements IInventoryService {
             csvFormatErrorsArrayList.add(ex.getMessage());
         }
 
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            if (isMedicationValid(name) && nameCounts.get(name) > 1) {
+                row.getMedicationCellItem().setCellError(DUPLICATE_MEDICATION_ERROR);
+            }
+        }
         // Cache the representations for each parsed row
         csvImportCacheRepository.setCache(csvImportRowItemsArrayList);
 
@@ -467,12 +479,16 @@ public class InventoryService implements IInventoryService {
         return response;
     }
 
+    private static final String DUPLICATE_MEDICATION_ERROR =
+            "Duplicate medication names detected. Combine these rows or give each medication a different name.";
+
     @Override
     public ServiceResponse<CSVImportItem> submitCSV(int tripId, CurrentUser currentUser, CSVSubmitItem csvSubmitItem) {
         ServiceResponse<CSVImportItem> response = new ServiceResponse<>();
 
         long numberOfRowsAdded = 0;
         Set<Integer> added = new HashSet<>(), updated = new HashSet<>();
+        List<String> addedDetails = new ArrayList<>(), updatedDetails = new ArrayList<>();
         ArrayList<String> CSV_FORMAT_ERRORS = new ArrayList<>(); // No parsing during submit, thus this will stay empty
         HashMap<Long, CSVSubmitEditItem> edits = csvSubmitItem.getEdits();
         HashSet<Long> deletions = csvSubmitItem.getDeletions();
@@ -487,6 +503,15 @@ public class InventoryService implements IInventoryService {
             iMedicationInventoryByFullname.put(medHelper.getFullName().trim(), med);
         }
 
+        // Count final names before saving anything, including edits and excluding removed rows.
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportCacheRepository.getCache()) {
+            if (deletions.contains(row.getRecordNumber())) continue;
+            CSVSubmitEditItem edit = edits.get(row.getRecordNumber());
+            String name = edit != null && edit.getMedication() != null
+                    ? edit.getMedication() : row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
         for (CSVImportRowItem rowItem : csvImportCacheRepository.getCache()) {
             long recordNumber = rowItem.getRecordNumber();
             if (deletions.contains(recordNumber)) {
@@ -516,13 +541,18 @@ public class InventoryService implements IInventoryService {
                 if (quantityValueEdit != null) {
                     String quantityCellError = null;
                     if (!isQuantityValid(quantityValueEdit)) {
-                        quantityCellError = "Invalid quantity";
+                        quantityCellError = quantityValueEdit.trim().isEmpty()
+                                ? "Quantity is required." : "Invalid quantity";
                     }
                     quantityCellItem.setValue(quantityValueEdit);
                     quantityCellItem.setCellError(quantityCellError);
                 }
             }
 
+            // Recheck even unchanged names so removing/renaming another row clears stale duplicate errors.
+            String finalName = medicationCellItem.getValue();
+            medicationCellItem.setCellError(!isMedicationValid(finalName) ? "Invalid medication"
+                    : nameCounts.getOrDefault(finalName, 0) > 1 ? DUPLICATE_MEDICATION_ERROR : null);
             // Validate there are no issues with the medication and quantity values before proceeding
             if (medicationCellItem.getCellError() != null || quantityCellItem.getCellError() != null) {
                 rowItem.setRowSubmitError(null);
@@ -536,6 +566,7 @@ public class InventoryService implements IInventoryService {
             // TODO: Currently, if the medication name isn't an exact match, create a new entry. May want to update this later
             IMedicationInventory entry = iMedicationInventoryByFullname.get(medication);
             boolean entryExists = (entry != null);
+            int quantityBefore = entryExists ? entry.getQuantityCurrent() : 0;
             int medicationId = entryExists
                     ? entry.getMedication().getId()
                     : medicationRepository.createNewMedication(medication).getId();
@@ -566,6 +597,11 @@ public class InventoryService implements IInventoryService {
             }
             if (!entryExists) added.add(medicationId);
             else if (!added.contains(medicationId)) updated.add(medicationId);
+            String savedDetail = medication.replace('\n', ' ').replace('\r', ' ')
+                    + " — quantity added: " + quantity;
+            if (!entryExists) addedDetails.add(savedDetail);
+            else updatedDetails.add(savedDetail + " (before: " + quantityBefore
+                    + ", after: " + ((long) quantityBefore + quantity) + ")");
             numberOfRowsAdded++;
         }
 
@@ -580,6 +616,7 @@ public class InventoryService implements IInventoryService {
                 CSV_FORMAT_ERRORS
         );
         csvImportItem.setMedicationCounts(added.size(), updated.size());
+        csvImportItem.setMedicationDetails(String.join("\n", addedDetails), String.join("\n", updatedDetails));
         response.setResponseObject(csvImportItem);
 
         return response;

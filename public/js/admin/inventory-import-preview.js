@@ -2,6 +2,8 @@
     function initializeInventoryImportPreview() {
         var form = document.getElementById('inventoryImportPreviewForm');
         if (!form) return;
+        var originalRows = Array.from(form.querySelectorAll('[data-preview-row]'));
+        var rowStates = new Map();
 
         function updateField(input, valid, message) {
             input.classList.toggle('inventory-import-preview__invalid', !valid);
@@ -11,25 +13,116 @@
             error.style.display = valid ? 'none' : 'block';
         }
 
-        function validateRow(row) {
+        var duplicateMessage = 'Duplicate medication names detected. Combine these rows or give each medication a different name.';
+        function activeRows() {
+            return Array.from(form.querySelectorAll('[data-preview-row]')).filter(function (row) {
+                return row.querySelector('.preview-removed-value').value !== 'true';
+            });
+        }
+        function validQuantity(value) {
+            return /^[+-]?[0-9]+$/.test(value) && Number(value) >= -2147483648 && Number(value) <= 2147483647;
+        }
+        function validateRow(row, duplicate) {
             var medication = row.querySelector('.preview-medication');
             var quantity = row.querySelector('.preview-quantity');
             // Match the server's signed Java integer range; negative values remain allowed.
-            var number = Number(quantity.value);
-            var quantityValid = /^[+-]?[0-9]+$/.test(quantity.value)
-                    && number >= -2147483648 && number <= 2147483647;
-            var medicationValid = medication.value.length > 0;
-            updateField(medication, medicationValid, 'Medication name is required.');
-            updateField(quantity, quantityValid, 'Please enter a valid whole number');
+            var quantityValid = validQuantity(quantity.value);
+            var medicationValid = medication.value.length > 0 && !duplicate;
+            updateField(medication, medicationValid, duplicate ? duplicateMessage : 'Medication name is required.');
+            updateField(quantity, quantityValid, quantity.value.trim().length === 0
+                    ? 'Quantity is required.' : 'Please enter a valid whole number');
+            row.querySelector('.preview-combine').style.display = duplicate ? 'inline-block' : 'none';
             // A save failure cannot be cleared by checking the field values in the browser.
             var saveError = row.querySelector('[data-preview-submit-error]');
+            var invalid = !medicationValid || !quantityValid || !!saveError;
+            var removed = row.querySelector('.preview-removed-value').value === 'true';
             row.classList.toggle('inventory-import-preview__error-row',
-                    !medicationValid || !quantityValid || !!saveError);
+                    invalid);
+            var status = row.querySelector('[data-preview-status]');
+            status.textContent = removed ? '' : invalid ? '\u2717' : '\u2713';
+            status.setAttribute('aria-label', removed ? 'Removed row' : invalid ? 'Row needs correction' : 'Valid row');
+            status.classList.toggle('inventory-import-preview__status--invalid', invalid);
+            rowStates.set(row, { invalid: invalid, removed: removed, duplicate: duplicate, name: medication.value });
         }
+
+        function sortRows() {
+            // Build groups in original CSV order; each duplicate group stays together.
+            var errors = [], valid = [], removed = [], groupedNames = new Set();
+            originalRows.forEach(function (row) {
+                var state = rowStates.get(row);
+                if (state.removed) { removed.push(row); return; }
+                if (!state.invalid) { valid.push(row); return; }
+                if (!state.duplicate) { errors.push(row); return; }
+                if (groupedNames.has(state.name)) return;
+                groupedNames.add(state.name);
+                originalRows.forEach(function (candidate) {
+                    var other = rowStates.get(candidate);
+                    if (!other.removed && other.duplicate && other.name === state.name) errors.push(candidate);
+                });
+            });
+            errors.concat(valid, removed).forEach(function (row) { row.parentNode.appendChild(row); });
+        }
+
+        function validateAll(reorder) {
+            var counts = new Map();
+            activeRows().forEach(function (row) {
+                var name = row.querySelector('.preview-medication').value;
+                counts.set(name, (counts.get(name) || 0) + 1);
+            });
+            form.querySelectorAll('[data-preview-row]').forEach(function (row) {
+                row.querySelector('[data-preview-combine-error]').textContent = '';
+                var name = row.querySelector('.preview-medication').value;
+                var duplicate = row.querySelector('.preview-removed-value').value !== 'true'
+                        && name.length > 0 && counts.get(name) > 1;
+                validateRow(row, duplicate);
+            });
+            if (reorder !== false) sortRows();
+        }
+
+        form.querySelectorAll('.preview-combine').forEach(function (button) {
+            button.addEventListener('click', function () {
+                var target = button.closest('[data-preview-row]');
+                var name = target.querySelector('.preview-medication').value;
+                var matches = activeRows().filter(function (row) {
+                    return row.querySelector('.preview-medication').value === name;
+                });
+                if (matches.length < 2) return;
+                var error = target.querySelector('[data-preview-combine-error]');
+                if (!matches.every(function (row) { return validQuantity(row.querySelector('.preview-quantity').value); })) {
+                    error.textContent = 'Correct the quantities in these rows before combining them.';
+                    return;
+                }
+                var total = matches.reduce(function (sum, row) { return sum + Number(row.querySelector('.preview-quantity').value); }, 0);
+                if (!Number.isSafeInteger(total) || total < -2147483648 || total > 2147483647) {
+                    error.textContent = 'The combined quantity is outside the supported whole-number range.';
+                    return;
+                }
+                target.querySelector('.preview-quantity').value = String(total);
+                matches.forEach(function (row) {
+                    if (row === target) return;
+                    // Keep deletion fields for the server, but do not allow restoring quantities already combined.
+                    row.querySelector('.preview-removed-value').value = 'true';
+                    row.style.display = 'none';
+                });
+                validateAll();
+                target.querySelector('.preview-quantity').focus();
+            });
+        });
 
         form.querySelectorAll('[data-preview-row]').forEach(function (row) {
             row.querySelectorAll('.preview-medication, .preview-quantity').forEach(function (input) {
-                input.addEventListener('input', function () { validateRow(row); });
+                // Update feedback immediately, but don't move a field out from under someone typing.
+                input.addEventListener('input', function () { validateAll(false); });
+                input.addEventListener('blur', function (event) {
+                    // Button actions validate and sort after their click is handled.
+                    if (event.relatedTarget && event.relatedTarget.tagName === 'BUTTON') return;
+                    setTimeout(function () {
+                        if (!originalRows.some(function (candidate) {
+                            return candidate.querySelector('.preview-medication') === document.activeElement
+                                    || candidate.querySelector('.preview-quantity') === document.activeElement;
+                        })) validateAll();
+                    }, 0);
+                });
             });
         });
 
@@ -41,6 +134,7 @@
                 input.value = removed ? 'true' : 'false';
                 row.classList.toggle('inventory-import-preview__removed', removed);
                 button.textContent = removed ? 'Restore' : 'Remove';
+                validateAll();
                 var hasRows = Array.from(form.querySelectorAll('.preview-removed-value'))
                         .some(function (field) { return field.value !== 'true'; });
                 if (!hasRows) {
@@ -48,6 +142,7 @@
                 }
             });
         });
+        validateAll();
     }
 
     if (document.readyState === 'loading') {

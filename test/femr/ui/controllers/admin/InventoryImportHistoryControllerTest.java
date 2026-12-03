@@ -143,12 +143,14 @@ public class InventoryImportHistoryControllerTest {
         token(preview("Demo"));
         ServiceResponse<CSVImportItem> partial = success();
         partial.getResponseObject().setMedicationCounts(0, 3);
+        partial.getResponseObject().setMedicationDetails("", "Existing — quantity added: 20");
         partial.getResponseObject().getCSVImportRowItems().add(new CSVImportRowItem());
         when(inventory.submitCSV(eq(1), eq(user), any())).thenReturn(partial);
         String next = controller.submitCSV(1).redirectLocation().get().split("token=")[1];
         verify(history).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> result.hasErrors()
                 && ((InventoryImportResponse) result).getAdded() == 0
-                && ((InventoryImportResponse) result).getUpdated() == 3));
+                && ((InventoryImportResponse) result).getUpdated() == 3
+                && "Existing — quantity added: 20".equals(((InventoryImportResponse) result).getUpdatedDetails())));
         assertNull(flash.get("success"));
         token(next);
         ServiceResponse<CSVImportItem> corrected = success();
@@ -175,6 +177,38 @@ public class InventoryImportHistoryControllerTest {
         verify(history, times(1)).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> result.hasErrors()
                 && ((InventoryImportResponse) result).getAdded() == 3));
     }
+    @Test public void partialSubmissionRecordsSpecificRowReasons() throws Exception {
+        token(preview("Demo"));
+        ServiceResponse<CSVImportItem> partial = success();
+        CSVImportRowItem row = new CSVImportRowItem();
+        row.setRecordNumber(4L);
+        row.getMedicationCellItem().setCellError("Duplicate medication names detected.");
+        row.getQuantityCellItem().setCellError("Invalid quantity");
+        row.getQuantityCellItem().setValue("ten");
+        partial.getResponseObject().getCSVImportRowItems().add(row);
+        CSVImportRowItem failedSave = new CSVImportRowItem();
+        failedSave.setRecordNumber(5L);
+        failedSave.setRowSubmitError("internal database error");
+        partial.getResponseObject().getCSVImportRowItems().add(failedSave);
+        CSVImportRowItem missingName = new CSVImportRowItem();
+        missingName.setRecordNumber(6L);
+        missingName.getMedicationCellItem().setCellError("Invalid medication");
+        missingName.getQuantityCellItem().setValue("");
+        missingName.getQuantityCellItem().setCellError("Quantity is required.");
+        partial.getResponseObject().getCSVImportRowItems().add(missingName);
+        when(inventory.submitCSV(eq(1), eq(user), any())).thenReturn(partial);
+        controller.submitCSV(1);
+        verify(history).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> {
+            String details = String.join("\n", result.getErrors().values());
+            return details.contains("Row 4 failed: Duplicate medication names were detected.")
+                    && details.contains("Row 4 failed: Quantity was not a valid whole number.")
+                    && details.contains("Row 5 failed: Medication could not be saved to the inventory.")
+                    && details.contains("Row 6 failed: Medication name was missing.")
+                    && details.contains("Row 6 failed: Quantity was missing.")
+                    && !details.contains("internal database error");
+        }));
+    }
+
     @Test public void laterUploadDoesNotReplaceEarlierPreviewRows() throws Exception {
         String first = preview("First");
         org.mockito.ArgumentCaptor<InventoryController.PendingPreview> captured =

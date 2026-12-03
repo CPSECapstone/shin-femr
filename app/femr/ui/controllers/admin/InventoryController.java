@@ -34,6 +34,7 @@ import play.Logger;
 import femr.common.models.MedicationItem;
 import femr.common.models.MissionTripItem;
 import femr.common.models.CSVImportItem;
+import femr.common.models.CSVImportRowItem;
 import femr.common.models.CSVSubmitEditItem;
 import femr.common.models.CSVSubmitItem;
 import femr.data.models.mysql.Roles;
@@ -437,17 +438,14 @@ public class InventoryController extends Controller {
         }
     }
 
-    public Result importHistoryGet(int tripId, int page) {
-        if (page < 1 || page > 100000) return badRequest("Invalid history page.");
+    public Result importHistoryGet(int tripId) {
         CurrentUser user = sessionService.retrieveCurrentUserSession();
         ServiceResponse<MissionTripItem> trip = missionTripService.retrieveAllTripInformationByTripId(tripId);
         if (trip.hasErrors() || trip.getResponseObject() == null) return notFound("Trip not found.");
         try {
-            List<InventoryImportHistoryItem> items = importHistoryService.list(tripId, page);
-            boolean hasNext = items.size() > InventoryImportHistoryService.PAGE_SIZE;
-            if (hasNext) items = new ArrayList<>(items.subList(0, InventoryImportHistoryService.PAGE_SIZE));
+            List<InventoryImportHistoryItem> items = importHistoryService.list(tripId);
             return ok(femr.ui.views.html.admin.inventory.importHistory.render(
-                    user, trip.getResponseObject(), items, page, hasNext, assetsFinder));
+                    user, trip.getResponseObject(), items, assetsFinder));
         } catch (Exception ex) {
             Logger.error("Could not load CSV import history", ex);
             flash("error", "Import history is temporarily unavailable. Please try again.");
@@ -584,11 +582,32 @@ public class InventoryController extends Controller {
             InventoryImportResponse result = new InventoryImportResponse();
             if (remaining != null) {
                 result.complete(remaining.getMedicationsAdded(), remaining.getMedicationsUpdated());
+                result.setMedicationDetails(remaining.getAddedDetails(), remaining.getUpdatedDetails());
             }
             if (response.hasErrors() || remaining == null) {
                 result.addError("import", "The import could not be completed. Check the inventory before retrying.");
             } else if (!remaining.getCSVImportRowItems().isEmpty() || !remaining.getCSVFormatErrors().isEmpty()) {
-                result.addError("import", "Some rows were not imported. Correct the highlighted rows and submit again.");
+                int errorIndex = 0;
+                for (String error : remaining.getCSVFormatErrors()) {
+                    result.addError("format-" + errorIndex++, error);
+                }
+                for (CSVImportRowItem row : remaining.getCSVImportRowItems()) {
+                    String prefix = "Row " + row.getRecordNumber() + " failed: ";
+                    String nameError = row.getMedicationCellItem().getCellError();
+                    String quantityError = row.getQuantityCellItem().getCellError();
+                    if (nameError != null) result.addError("row-" + errorIndex++, prefix
+                            + ("Invalid medication".equals(nameError) ? "Medication name was missing."
+                            : nameError.startsWith("Duplicate medication names detected.") ? "Duplicate medication names were detected." : nameError));
+                    if (quantityError != null) {
+                        String quantityValue = row.getQuantityCellItem().getValue();
+                        result.addError("row-" + errorIndex++, prefix
+                                + (quantityValue == null || quantityValue.trim().isEmpty()
+                                ? "Quantity was missing." : "Quantity was not a valid whole number."));
+                    }
+                    if (row.getRowSubmitError() != null) result.addError("row-" + errorIndex++, prefix
+                            + "Medication could not be saved to the inventory.");
+                }
+                if (!result.hasErrors()) result.addError("import", "Some rows were not imported. Correct the highlighted rows and submit again.");
             }
             recordImport(tripId, currentUser, pending.filename, pending.uploadedAt, result);
             if (!result.hasErrors()) {

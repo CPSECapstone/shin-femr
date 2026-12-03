@@ -3,6 +3,10 @@ package femr.common.models;
 import java.util.ArrayList;
 
 public class CSVImportItem {
+    private String addedDetails, updatedDetails;
+    public String getAddedDetails() { return addedDetails; }
+    public String getUpdatedDetails() { return updatedDetails; }
+    public void setMedicationDetails(String added, String updated) { addedDetails = added; updatedDetails = updated; }
     private int medicationsAdded, medicationsUpdated;
     public int getMedicationsAdded() { return medicationsAdded; }
     public int getMedicationsUpdated() { return medicationsUpdated; }

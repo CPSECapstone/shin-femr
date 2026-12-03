@@ -2,6 +2,10 @@ package femr.common.dtos;
 
 /** Structured counts alongside the existing user-facing import summary. */
 public class InventoryImportResponse extends ServiceResponse<String> {
+    private String addedDetails, updatedDetails;
+    public String getAddedDetails() { return addedDetails; }
+    public String getUpdatedDetails() { return updatedDetails; }
+    public void setMedicationDetails(String added, String updated) { addedDetails = added; updatedDetails = updated; }
     private Integer added;
     private Integer updated;
     public Integer getAdded() { return added; }

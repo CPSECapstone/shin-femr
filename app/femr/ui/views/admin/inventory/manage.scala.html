@@ -176,7 +176,7 @@
                             <input type="file" name="filename" accept=".csv" hidden onchange="this.form.submit()" />
                         </label>
                     </form>
-                    <a class="admin-button admin-button--secondary" href="@InventoryController.importHistoryGet(viewModel.getMissionTripItem.getId, 1)">
+                    <a class="admin-button admin-button--secondary" href="@InventoryController.importHistoryGet(viewModel.getMissionTripItem.getId)">
                         <span class="material-symbols-outlined" aria-hidden="true">menu_book</span>
                         <span>Import History</span>
                     </a>
@@ -272,9 +272,11 @@
                                 @for(index <- 0 until viewModel.getImportPreview.getCSVImportRowItems.size) {
                                     @defining(viewModel.getImportPreview.getCSVImportRowItems.get(index)) { row =>
                                     <tr class="@if(row.getMedicationCellItem.getCellError != null || row.getQuantityCellItem.getCellError != null || row.getRowSubmitError != null) {inventory-import-preview__error-row}" data-preview-row>
-                                        <td>@row.getRecordNumber</td>
+                                        <td><span class="inventory-import-preview__row-label">@row.getRecordNumber <span class="inventory-import-preview__status" data-preview-status role="img" aria-label="Row status"></span></span></td>
                                         <td><div class="inventory-import-preview__field"><input class="preview-medication @if(row.getMedicationCellItem.getCellError != null) {inventory-import-preview__invalid}" name="preview.@{row.getRecordNumber}.medication" value="@row.getMedicationCellItem.getValue" aria-label="Medication" aria-invalid="@{row.getMedicationCellItem.getCellError != null}" /><span class="material-symbols-outlined" aria-hidden="true">edit</span></div>
-                                            <span class="inventory-import-preview__error" data-preview-field-error aria-live="polite" style="@if(row.getMedicationCellItem.getCellError == null) {display:none;}">@row.getMedicationCellItem.getCellError</span></td>
+                                            <span class="inventory-import-preview__error" data-preview-field-error aria-live="polite" style="@if(row.getMedicationCellItem.getCellError == null) {display:none;}">@row.getMedicationCellItem.getCellError</span>
+                                            <button type="button" class="admin-chip-button preview-combine" style="display:none;">Combine duplicates</button>
+                                            <span class="inventory-import-preview__error" data-preview-combine-error aria-live="polite"></span></td>
                                         <td><div class="inventory-import-preview__field"><input class="preview-quantity @if(row.getQuantityCellItem.getCellError != null) {inventory-import-preview__invalid}" type="text" inputmode="numeric" name="preview.@{row.getRecordNumber}.quantity" value="@row.getQuantityCellItem.getValue" aria-label="Quantity" aria-invalid="@{row.getQuantityCellItem.getCellError != null}" /><span class="material-symbols-outlined" aria-hidden="true">edit</span></div>
                                             <span class="inventory-import-preview__error" data-preview-field-error aria-live="polite" style="@if(row.getQuantityCellItem.getCellError == null) {display:none;}">@row.getQuantityCellItem.getCellError</span>
                                             @if(row.getRowSubmitError != null) { <span class="inventory-import-preview__error" data-preview-submit-error>@row.getRowSubmitError</span> }</td>
