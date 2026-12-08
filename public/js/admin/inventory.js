@@ -212,9 +212,29 @@ $(document).ready(function () {
     window.initInventoryTable = function(dtLang) {
         if (!$('#inventoryTable').length) return;
         if ($.fn.DataTable && $.fn.DataTable.isDataTable('#inventoryTable')) return;
-        $('#inventoryTable').DataTable({
+        var table = $('#inventoryTable').DataTable({
             columnDefs: [{ orderable: false, targets: [4] }],
             language: dtLang || {}
+        });
+        var medications = [];
+        table.rows().every(function() {
+            medications.push({ index: this.index(), name: this.data()[1] });
+        });
+        var fuse = new Fuse(medications, { keys: ['name'], threshold: 0.25, ignoreLocation: true });
+        var searchExpression = null;
+        var fuzzyRows = {};
+        $.fn.dataTable.ext.search.push(function(settings, data, index) {
+            if (settings.nTable !== table.table().node() || !searchExpression) return true;
+            return searchExpression.test(data.join('  ')) || !!fuzzyRows[index];
+        });
+        $('#inventoryTable_filter input').off('.DT').on('input', function() {
+            var query = this.value;
+            searchExpression = query ? $.fn.dataTable.ext.internal._fnFilterCreateSearch(query, false, true, true) : null;
+            fuzzyRows = {};
+            if (query.trim().length >= 3) {
+                fuse.search(query).forEach(function(result) { fuzzyRows[result.item.index] = true; });
+            }
+            table.draw();
         });
         $('#inventoryTable').on('draw.dt', function() {
             manageInventoryFeature.bindEditCurrentQuantityButtonClick();
