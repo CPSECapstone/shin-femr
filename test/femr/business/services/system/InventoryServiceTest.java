@@ -39,6 +39,9 @@ public class InventoryServiceTest {
     private ICSVImportCacheRepository iCSVImportCacheRepository;
     private InventoryService inventoryService;
 
+    // Constants
+    private static final int TRIP_ID = 7;
+
     @Before
     public void setUp() {
         medicationRepository = mock(IMedicationRepository.class);
@@ -163,13 +166,13 @@ public class InventoryServiceTest {
         }
     }
 
-    // Create tests for submitCSV
-    private static final int TRIP_ID = 7;
-
     @Test
     public void testSubmitCSVCreatesNewMedications() {
         stubExistingInventory();
-        stubCache(createRow(1L, "Aspirin", "25"), createRow(2L, "Ibuprofen", "10"));
+        stubCache(
+                createRow(1L, "Aspirin", null, "25", null),
+                createRow(2L, "Ibuprofen", null,"10", null)
+        );
         IMedication aspirin = stubNewMedication(1, "Aspirin");
         IMedication ibuprofen = stubNewMedication(2, "Ibuprofen");
         stubInventoryCreation(aspirin, 25);
@@ -201,7 +204,7 @@ public class InventoryServiceTest {
         stubExistingInventory(aspirinInventory);
         when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(aspirinInventory);
         stubSaveReturnsArgument();
-        stubCache(createRow(1L, "Aspirin", "25"));
+        stubCache(createRow(1L, "Aspirin", null,"25", null));
 
         CSVImportItem result = submitCSV(new CSVSubmitItem());
 
@@ -224,7 +227,7 @@ public class InventoryServiceTest {
         stubExistingInventory(aspirinInventory);
         when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(aspirinInventory);
         stubSaveReturnsArgument();
-        stubCache(createRow(1L, "Aspirin", "0"));
+        stubCache(createRow(1L, "Aspirin", null, "0", null));
 
         CSVImportItem result = submitCSV(new CSVSubmitItem());
 
@@ -236,7 +239,10 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVDuplicateNewMedicationCreatedOnce() {
         stubExistingInventory();
-        stubCache(createRow(1L, "Aspirin", "25"), createRow(2L, "Aspirin", "10"));
+        stubCache(
+                createRow(1L, "Aspirin", null, "25", null),
+                createRow(2L, "Aspirin", null, "10", null)
+        );
         IMedication aspirin = stubNewMedication(1, "Aspirin");
         IMedicationInventory aspirinInventory = stubInventoryCreation(aspirin, 25);
         // Not in the inventory for the first row's lookup, present afterwards
@@ -258,9 +264,9 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVSkipsDeletedRows() {
         stubExistingInventory();
-        CSVImportRowItem deletedRow = createRow(1L, "Aspirin", "25");
-        CSVImportRowItem deletedInvalidRow = createRow(2L, "", "abc");
-        stubCache(deletedRow, deletedInvalidRow, createRow(3L, "Ibuprofen", "10"));
+        CSVImportRowItem deletedRow = createRow(1L, "Aspirin", null, "25", null);
+        CSVImportRowItem deletedInvalidRow = createRow(2L, "", "Invalid medication", "abc", "Invalid quantity");
+        stubCache(deletedRow, deletedInvalidRow, createRow(3L, "Ibuprofen", null,"10", null));
         IMedication ibuprofen = stubNewMedication(2, "Ibuprofen");
         stubInventoryCreation(ibuprofen, 10);
         stubSaveReturnsArgument();
@@ -281,7 +287,7 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVDeletionTakesPrecedenceOverEdit() {
         stubExistingInventory();
-        stubCache(createRow(1L, "Aspirin", "25"));
+        stubCache(createRow(1L, "Aspirin", null, "25", null));
 
         CSVSubmitItem csvSubmitItem = new CSVSubmitItem();
         csvSubmitItem.addToDeletions(1L);
@@ -297,8 +303,8 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVInvalidRowsRemainInCache() {
         stubExistingInventory();
-        CSVImportRowItem invalidMedicationRow = createRow(1L, "", "25");
-        CSVImportRowItem invalidQuantityRow = createRow(2L, "Aspirin", "abc");
+        CSVImportRowItem invalidMedicationRow = createRow(1L, "", "Invalid medication", "25", null);
+        CSVImportRowItem invalidQuantityRow = createRow(2L, "Aspirin", null,"abc", "Invalid quantity");
         invalidQuantityRow.setRowSubmitError("Stale submit error");
         stubCache(invalidMedicationRow, invalidQuantityRow);
 
@@ -321,7 +327,7 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVEditsFixInvalidRow() {
         stubExistingInventory();
-        stubCache(createRow(1L, "", "abc"));
+        stubCache(createRow(1L, "", "Invalid medication", "abc", "Invalid quantity"));
         IMedication aspirin = stubNewMedication(1, "Aspirin");
         stubInventoryCreation(aspirin, 25);
         stubSaveReturnsArgument();
@@ -339,7 +345,7 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVEditOverridesValidRowValues() {
         stubExistingInventory();
-        stubCache(createRow(1L, "Aspirin", "25"));
+        stubCache(createRow(1L, "Aspirin", null, "25", null));
         IMedication ibuprofen = stubNewMedication(2, "Ibuprofen");
         stubInventoryCreation(ibuprofen, 25);
         stubSaveReturnsArgument();
@@ -358,7 +364,7 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVInvalidEditKeepsRowInCache() {
         stubExistingInventory();
-        CSVImportRowItem row = createRow(1L, "Aspirin", "25");
+        CSVImportRowItem row = createRow(1L, "Aspirin", null, "25", null);
         stubCache(row);
 
         CSVSubmitItem csvSubmitItem = new CSVSubmitItem();
@@ -381,8 +387,8 @@ public class InventoryServiceTest {
     @Test
     public void testSubmitCSVInventoryErrorKeepsRowWithSubmitError() {
         stubExistingInventory();
-        CSVImportRowItem failingRow = createRow(1L, "Aspirin", "25");
-        stubCache(failingRow, createRow(2L, "Ibuprofen", "10"));
+        CSVImportRowItem failingRow = createRow(1L, "Aspirin", null, "25", null);
+        stubCache(failingRow, createRow(2L, "Ibuprofen", null, "10", null));
         IMedication aspirin = stubNewMedication(1, "Aspirin");
         IMedication ibuprofen = stubNewMedication(2, "Ibuprofen");
         IMedicationInventory aspirinInventory = stubInventoryCreation(aspirin, 25);
@@ -433,15 +439,7 @@ public class InventoryServiceTest {
     }
 
     // Builds a cached row the same way parseCSV would, including the cell validation errors
-    private CSVImportRowItem createRow(long recordNumber, String medication, String quantity) {
-        String medicationCellError = (medication == null || medication.isEmpty()) ? "Invalid medication" : null;
-        String quantityCellError = null;
-        try {
-            Integer.parseInt(quantity);
-        } catch (NumberFormatException ex) {
-            quantityCellError = "Invalid quantity";
-        }
-
+    private CSVImportRowItem createRow(long recordNumber, String medication, String medicationCellError, String quantity, String quantityCellError) {
         CSVImportRowItem rowItem = new CSVImportRowItem();
         rowItem.setRecordNumber(recordNumber);
         rowItem.getMedicationCellItem().setValue(medication);
