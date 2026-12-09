@@ -25,21 +25,16 @@ import femr.business.services.core.IInventoryService;
 import femr.common.IItemModelMapper;
 import femr.common.dtos.CurrentUser;
 import femr.common.dtos.ServiceResponse;
-import femr.common.models.InventoryExportItem;
-import femr.common.models.MedicationItem;
-import femr.common.models.ShoppingListExportItem;
+import femr.common.dtos.InventoryImportResponse;
+import femr.common.models.*;
 import femr.data.IDataModelMapper;
-import femr.data.daos.core.IBurnRateRepository;
-import femr.data.daos.core.IMedicationRepository;
-import femr.data.daos.core.IPrescriptionRepository;
-import femr.data.daos.core.IUserRepository;
+import femr.data.daos.core.*;
 import femr.data.models.core.*;
 import femr.data.models.mysql.BurnRate;
 import femr.util.calculations.dateUtils;
-import femr.util.stringhelpers.CSVParser;
+import femr.util.stringhelpers.CSVParserWrapper;
 import femr.util.stringhelpers.CSVWriterGson;
 import femr.util.stringhelpers.GsonFlattener;
-import femr.util.stringhelpers.InventoryCsv;
 import org.apache.commons.csv.CSVRecord;
 import org.ejml.simple.SimpleMatrix;
 import org.joda.time.DateTime;
@@ -60,7 +55,7 @@ public class InventoryService implements IInventoryService {
     private final IItemModelMapper itemModelMapper;
     private final IBurnRateRepository burnRateRepository;
     private final IPrescriptionRepository prescriptionRepository;
-    private final java.util.function.Supplier<io.ebean.Transaction> transactionFactory;
+    private final ICSVImportCacheRepository csvImportCacheRepository;
 
     @Inject
     public InventoryService(IMedicationRepository medicationRepository,
@@ -68,23 +63,17 @@ public class InventoryService implements IInventoryService {
                             IDataModelMapper dataModelMapper,
                             @Named("identified") IItemModelMapper itemModelMapper,
                             IBurnRateRepository burnRateRepository,
-                            IPrescriptionRepository prescriptionRepository
+                            IPrescriptionRepository prescriptionRepository,
+                            ICSVImportCacheRepository csvImportCacheRepository
     ) {
-        this(medicationRepository, userRepository, dataModelMapper, itemModelMapper,
-                burnRateRepository, prescriptionRepository, io.ebean.Ebean::beginTransaction);
-    }
 
-    InventoryService(IMedicationRepository medicationRepository, IUserRepository userRepository,
-                     IDataModelMapper dataModelMapper, IItemModelMapper itemModelMapper,
-                     IBurnRateRepository burnRateRepository, IPrescriptionRepository prescriptionRepository,
-                     java.util.function.Supplier<io.ebean.Transaction> transactionFactory) {
-        this.transactionFactory = transactionFactory;
         this.burnRateRepository = burnRateRepository;
         this.medicationRepository = medicationRepository;
         this.userRepository = userRepository;
         this.dataModelMapper = dataModelMapper;
         this.itemModelMapper = itemModelMapper;
         this.prescriptionRepository = prescriptionRepository;
+        this.csvImportCacheRepository = csvImportCacheRepository;
     }
 
 
@@ -382,43 +371,266 @@ public class InventoryService implements IInventoryService {
         }
 
 
+        // Convert export list to json
+        Gson gson = new Gson();
+        GsonFlattener parser = new GsonFlattener();
+        List<Map<String, String>> flatJson = parser.parse(gson.toJsonTree(inventoryExport).getAsJsonArray());
+
+
+        // Convert json to CSV
+        CSVWriterGson writer = new CSVWriterGson();
+        String csvString = writer.getAsCSV(flatJson, InventoryExportItem.getFieldOrder());
+
+
         ServiceResponse<String> response = new ServiceResponse<>();
-        try {
-            response.setResponseObject(InventoryCsv.write(inventoryExport));
-        } catch (java.io.IOException ex) {
-            response.addError("export", "Could not write the inventory file.");
-        }
+        response.setResponseObject(csvString.toString());
 
 
         return response;
     }
 
+    private boolean isMedicationValid(String medication) {
+        return (medication != null && !medication.isEmpty());
+    }
 
+    private boolean isQuantityValid(String quantity) {
+        try {
+            Integer.parseInt(quantity);
+            return true;
+        } catch (NumberFormatException ex) {
+            return false;
+        }
+    }
+
+    @Override
+    public ServiceResponse<CSVImportItem> parseCSV(Object file) {
+        ServiceResponse<CSVImportItem> response = new ServiceResponse<>();
+
+        long NUMBER_OF_ROWS_ADDED = 0; // Parse step adds no rows to the formulary
+        String ROW_SUBMIT_ERROR = null; // Parse set adds no rows to the formulary, thus submit errors should be null by default
+        ArrayList<CSVImportRowItem> csvImportRowItemsArrayList = new ArrayList<>();
+        ArrayList<String> csvFormatErrorsArrayList = new ArrayList<>();
+
+        // Clear the old cache of values
+        csvImportCacheRepository.clearCache();
+
+        File myObj = (File) file;
+        try (Reader reader = Files.newBufferedReader(myObj.toPath(), StandardCharsets.UTF_8)) {
+            String[] expectedHeaders = new String[] {"Medication", "Quantity"};
+            List<CSVRecord> records = CSVParserWrapper.parse(reader, expectedHeaders);
+
+            for (CSVRecord record : records) {
+                // Create the medication cell item
+                String medicationValue = record.get("Medication");
+                String medicationCellError = null;
+                if (!isMedicationValid(medicationValue)) {
+                    medicationCellError = "Invalid medication";
+                }
+                CSVImportCellItem medicationCellItem = itemModelMapper.createCSVImportCellItem(medicationValue, medicationCellError);
+
+                // Create the quantity cell item
+                String quantityValue = record.get("Quantity");
+                String quantityCellError = null;
+                if (!isQuantityValid(quantityValue)) {
+                    quantityCellError = quantityValue == null || quantityValue.trim().isEmpty()
+                            ? "Quantity is required." : "Invalid quantity";
+                }
+                CSVImportCellItem quantityCellItem = itemModelMapper.createCSVImportCellItem(quantityValue, quantityCellError);
+
+                // Create the row item
+                long recordNumber = record.getRecordNumber();
+                CSVImportRowItem rowItem = itemModelMapper.createCSVImportRowItem(
+                        recordNumber,
+                        medicationCellItem,
+                        quantityCellItem,
+                        ROW_SUBMIT_ERROR
+                );
+                csvImportRowItemsArrayList.add(rowItem);
+            }
+        } catch (IOException ex) {
+            // Any IOException's caught will come from the parsing step, highlight them as format errors
+            csvFormatErrorsArrayList.add(ex.getMessage());
+        }
+
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
+        for (CSVImportRowItem row : csvImportRowItemsArrayList) {
+            String name = row.getMedicationCellItem().getValue();
+            if (isMedicationValid(name) && nameCounts.get(name) > 1) {
+                row.getMedicationCellItem().setCellError(DUPLICATE_MEDICATION_ERROR);
+            }
+        }
+        // Cache the representations for each parsed row
+        csvImportCacheRepository.setCache(csvImportRowItemsArrayList);
+
+        // Final response object creation
+        ArrayList<CSVImportRowItem> csvImportRowItemsClientCopy = new ArrayList<>(csvImportRowItemsArrayList);
+        ArrayList<String> csvFormatErrorsClientCopy = new ArrayList<>(csvFormatErrorsArrayList);
+        CSVImportItem csvImportItem = itemModelMapper.createCSVImportItem(
+                NUMBER_OF_ROWS_ADDED,
+                csvImportRowItemsClientCopy,
+                csvFormatErrorsClientCopy
+        );
+        response.setResponseObject(csvImportItem);
+
+        return response;
+    }
+
+    private static final String DUPLICATE_MEDICATION_ERROR =
+            "Duplicate medication names detected. Combine these rows or give each medication a different name.";
+
+    @Override
+    public ServiceResponse<CSVImportItem> submitCSV(int tripId, CurrentUser currentUser, CSVSubmitItem csvSubmitItem) {
+        ServiceResponse<CSVImportItem> response = new ServiceResponse<>();
+
+        long numberOfRowsAdded = 0;
+        Set<Integer> added = new HashSet<>(), updated = new HashSet<>();
+        List<String> addedDetails = new ArrayList<>(), updatedDetails = new ArrayList<>();
+        ArrayList<String> CSV_FORMAT_ERRORS = new ArrayList<>(); // No parsing during submit, thus this will stay empty
+        HashMap<Long, CSVSubmitEditItem> edits = csvSubmitItem.getEdits();
+        HashSet<Long> deletions = csvSubmitItem.getDeletions();
+        List<? extends IMedicationInventory> existentMedicationInventory = medicationRepository.retrieveMedicationInventoriesByTripId(tripId, false);
+        String createdBy = String.format("%s, %s", currentUser.getLastName(), currentUser.getFirstName());
+        Map<String, IMedicationInventory> iMedicationInventoryByFullname = new HashMap<>();
+        ArrayList<CSVImportRowItem> csvImportRowItemsRemainingArrayList = new ArrayList<>();
+
+        for (IMedicationInventory med : existentMedicationInventory) {
+            MedicationItem medHelper = itemModelMapper.createMedicationItem(med.getMedication(), 0, 0, null, null, null);
+            // Full names of medications without ingredients or a form end in a space, but the parser trims all additional whitespace
+            iMedicationInventoryByFullname.put(medHelper.getFullName().trim(), med);
+        }
+
+        // Count final names before saving anything, including edits and excluding removed rows.
+        Map<String, Integer> nameCounts = new HashMap<>();
+        for (CSVImportRowItem row : csvImportCacheRepository.getCache()) {
+            if (deletions.contains(row.getRecordNumber())) continue;
+            CSVSubmitEditItem edit = edits.get(row.getRecordNumber());
+            String name = edit != null && edit.getMedication() != null
+                    ? edit.getMedication() : row.getMedicationCellItem().getValue();
+            nameCounts.put(name, nameCounts.getOrDefault(name, 0) + 1);
+        }
+        for (CSVImportRowItem rowItem : csvImportCacheRepository.getCache()) {
+            long recordNumber = rowItem.getRecordNumber();
+            if (deletions.contains(recordNumber)) {
+                continue;
+            }
+
+            CSVImportCellItem medicationCellItem = rowItem.getMedicationCellItem();
+            CSVImportCellItem quantityCellItem = rowItem.getQuantityCellItem();
+
+            // If edits are present, update the cached value(s)
+            if (edits.containsKey(recordNumber)) {
+                CSVSubmitEditItem csvSubmitEditItem = edits.get(recordNumber);
+
+                // Update the medication if the value is not null
+                String medicationValueEdit = csvSubmitEditItem.getMedication();
+                if (medicationValueEdit != null) {
+                    String medicationCellError = null;
+                    if (!isMedicationValid(medicationValueEdit)) {
+                        medicationCellError = "Invalid medication";
+                    }
+                    medicationCellItem.setValue(medicationValueEdit);
+                    medicationCellItem.setCellError(medicationCellError);
+                }
+
+                // Update the quantity if the value is not null
+                String quantityValueEdit = csvSubmitEditItem.getQuantity();
+                if (quantityValueEdit != null) {
+                    String quantityCellError = null;
+                    if (!isQuantityValid(quantityValueEdit)) {
+                        quantityCellError = quantityValueEdit.trim().isEmpty()
+                                ? "Quantity is required." : "Invalid quantity";
+                    }
+                    quantityCellItem.setValue(quantityValueEdit);
+                    quantityCellItem.setCellError(quantityCellError);
+                }
+            }
+
+            // Recheck even unchanged names so removing/renaming another row clears stale duplicate errors.
+            String finalName = medicationCellItem.getValue();
+            medicationCellItem.setCellError(!isMedicationValid(finalName) ? "Invalid medication"
+                    : nameCounts.getOrDefault(finalName, 0) > 1 ? DUPLICATE_MEDICATION_ERROR : null);
+            // Validate there are no issues with the medication and quantity values before proceeding
+            if (medicationCellItem.getCellError() != null || quantityCellItem.getCellError() != null) {
+                rowItem.setRowSubmitError(null);
+                csvImportRowItemsRemainingArrayList.add(rowItem);
+                continue;
+            }
+
+            String medication = medicationCellItem.getValue();
+            int quantity = Integer.parseInt(quantityCellItem.getValue());
+
+            // TODO: Currently, if the medication name isn't an exact match, create a new entry. May want to update this later
+            IMedicationInventory entry = iMedicationInventoryByFullname.get(medication);
+            boolean entryExists = (entry != null);
+            int quantityBefore = entryExists ? entry.getQuantityCurrent() : 0;
+            int medicationId = entryExists
+                    ? entry.getMedication().getId()
+                    : medicationRepository.createNewMedication(medication).getId();
+            DateTime timeAdded = entryExists
+                    ? quantity != 0
+                    ? DateTime.now()
+                    : entry.getTimeAdded()
+                    : DateTime.now();
+
+            ServiceResponse<MedicationItem> medicationItemServiceResponse;
+            medicationItemServiceResponse = createOrUpdateMedicationInventory(
+                    medicationId,
+                    tripId,
+                    quantity,
+                    timeAdded,
+                    createdBy
+            );
+            if (medicationItemServiceResponse.hasErrors()) {
+                rowItem.setRowSubmitError(String.valueOf((medicationItemServiceResponse.getErrors().values())));
+                csvImportRowItemsRemainingArrayList.add(rowItem);
+                continue;
+            } else if (!entryExists) {
+                // Key by the CSV text so later rows with the same name update this entry instead of creating a duplicate medication
+                iMedicationInventoryByFullname.put(
+                        medication,
+                        medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(medicationId, tripId)
+                );
+            }
+            if (!entryExists) added.add(medicationId);
+            else if (!added.contains(medicationId)) updated.add(medicationId);
+            String savedDetail = medication.replace('\n', ' ').replace('\r', ' ')
+                    + " — quantity added: " + quantity;
+            if (!entryExists) addedDetails.add(savedDetail);
+            else updatedDetails.add(savedDetail + " (before: " + quantityBefore
+                    + ", after: " + ((long) quantityBefore + quantity) + ")");
+            numberOfRowsAdded++;
+        }
+
+        // Cache the remaining rows that have yet to be submitted
+        csvImportCacheRepository.setCache(csvImportRowItemsRemainingArrayList);
+
+        // Final response object creation
+        ArrayList<CSVImportRowItem> csvImportRowItemsClientCopy = new ArrayList<>(csvImportRowItemsRemainingArrayList);
+        CSVImportItem csvImportItem = itemModelMapper.createCSVImportItem(
+                numberOfRowsAdded,
+                csvImportRowItemsClientCopy,
+                CSV_FORMAT_ERRORS
+        );
+        csvImportItem.setMedicationCounts(added.size(), updated.size());
+        csvImportItem.setMedicationDetails(String.join("\n", addedDetails), String.join("\n", updatedDetails));
+        response.setResponseObject(csvImportItem);
+
+        return response;
+    }
 
     /**
      * {@inheritDoc}
      */
-
     @Override
     public ServiceResponse<String> importCSV(int tripId, Object file, CurrentUser currentUser) {
-        ServiceResponse<String> response = new ServiceResponse<>();
-        try (java.io.BufferedReader reader = Files.newBufferedReader(((File) file).toPath(), StandardCharsets.UTF_8)) {
-            String header = reader.readLine();
-            if (header != null && header.startsWith("\uFEFF")) {
-                header = header.substring(1);
-            }
-            if ("Medication,Quantity".equals(header)) {
-                return importMedicationQuantityCSV(tripId, file, currentUser);
-            }
-            return importExportedInventoryCSV(tripId, file);
-        } catch (IOException ex) {
-            response.addError("file", "Could not read the inventory file.");
-            return response;
-        }
-    }
 
-    private ServiceResponse<String> importMedicationQuantityCSV(int tripId, Object file, CurrentUser currentUser) {
-        ServiceResponse<String> response = new ServiceResponse<>();
+        InventoryImportResponse response = new InventoryImportResponse();
+        Set<Integer> added = new HashSet<>();
+        Set<Integer> updated = new HashSet<>();
         List<? extends IMedicationInventory> existentMedicationInventory = medicationRepository.retrieveMedicationInventoriesByTripId(tripId, false);
         Map<String, IMedicationInventory> iMedicationInventoryByFullname = new HashMap<>();
         String createdBy = String.format("%s, %s", currentUser.getLastName(), currentUser.getFirstName());
@@ -426,14 +638,12 @@ public class InventoryService implements IInventoryService {
 
         try (Reader reader = Files.newBufferedReader(myObj.toPath(), StandardCharsets.UTF_8)) {
             String[] expectedHeaders = new String[] {"Medication", "Quantity"};
-            List<CSVRecord> records = CSVParser.parse(reader, expectedHeaders);
+            List<CSVRecord> records = CSVParserWrapper.parse(reader, expectedHeaders);
 
             for (IMedicationInventory med : existentMedicationInventory) {
                 MedicationItem medHelper = itemModelMapper.createMedicationItem(med.getMedication(), 0, 0, null, null, null);
-                // Full names of medications without ingredients or a form end in a space, but the parser trims CSV values
+                // Full names of medications without ingredients or a form end in a space, but the parser trims all additional whitespace
                 iMedicationInventoryByFullname.put(medHelper.getFullName().trim(), med);
-
-                Logger.debug(String.format("%d: %s", med.getId(), medHelper.getFullName()));
             }
 
             for (CSVRecord record : records) {
@@ -464,104 +674,28 @@ public class InventoryService implements IInventoryService {
                     if (medicationItemServiceResponse.hasErrors()) {
                         // TODO: Regroup on how to deal with errors for creating/updating the inventory
                         response.addError("", String.valueOf((medicationItemServiceResponse.getErrors().values())));
-                    } else if (!entryExists) {
-                        // Key by the CSV text so later rows with the same name update this entry instead of creating a duplicate medication
-                        iMedicationInventoryByFullname.put(
-                                medication,
-                                medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(medicationId, tripId)
-                        );
+                    } else {
+                        if (!entryExists) added.add(medicationId);
+                        else if (!added.contains(medicationId)) updated.add(medicationId);
+                        if (!entryExists) {
+                            // Later rows with this name update the same medication.
+                            iMedicationInventoryByFullname.put(
+                                    medication,
+                                    medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(medicationId, tripId)
+                            );
+                        }
                     }
                 } catch (NumberFormatException ex) {
+                    // TODO: Update the field of the error to be the row number (may have to update loop to standard for)
                     response.addError("", ex.getMessage());
                 }
             }
         } catch (IOException ex) {
             response.addError("", ex.getMessage());
         }
+
+        if (!response.hasErrors()) response.complete(added.size(), updated.size());
         return response;
-    }
-
-    private ServiceResponse<String> importExportedInventoryCSV(int tripId, Object file) {
-        ServiceResponse<String> response = new ServiceResponse<>();
-        try {
-            List<InventoryCsv.Row> rows;
-            try (java.io.Reader reader = java.nio.file.Files.newBufferedReader(
-                    ((File) file).toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-                rows = InventoryCsv.read(reader);
-            }
-            try (io.ebean.Transaction transaction = transactionFactory.get()) {
-                List<? extends IMedicationInventory> inventories =
-                        medicationRepository.retrieveMedicationInventoriesByTripId(tripId, false);
-                Map<Integer, IMedicationInventory> byId = new HashMap<>();
-                for (IMedicationInventory inventory : inventories) {
-                    int id = inventory.getMedication().getId();
-                    if (byId.put(id, inventory) != null) {
-                        throw new IllegalArgumentException("Multiple inventory records exist for medication ID " + id + ".");
-                    }
-                }
-                // Resolve and validate every row before changing any database record.
-                for (InventoryCsv.Row row : rows) {
-                    IMedicationInventory inventory = byId.get(row.medicationId);
-                    if (inventory == null) {
-                        throw new IllegalArgumentException("Row " + row.number
-                                + ": medication ID " + row.medicationId + " is not in this trip's active inventory.");
-                    }
-                    String expectedName = itemModelMapper.createMedicationItem(
-                            inventory.getMedication(), 0, 0, null, null, null).getFullName();
-                    if (expectedName == null || !expectedName.trim().equals(row.medicationName)) {
-                        throw new IllegalArgumentException("Row " + row.number + ": Medication does not match ID "
-                                + row.medicationId + ". Export a fresh inventory file.");
-                    }
-                }
-                for (InventoryCsv.Row row : rows) {
-                    IMedicationInventory inventory = byId.get(row.medicationId);
-                    inventory.setQuantityCurrent(row.quantity);
-                    if (medicationRepository.saveMedicationInventory(inventory) == null) {
-                        throw new IllegalStateException("Could not save medication ID " + row.medicationId + ".");
-                    }
-                }
-                transaction.commit();
-            }
-            response.setResponseObject("Updated " + rows.size() + " inventory quantities.");
-        } catch (IllegalArgumentException ex) {
-            response.addError("validation", ex.getMessage());
-        } catch (java.io.IOException ex) {
-            response.addError("file", "Could not read the inventory file. Check UTF-8 encoding and quoted fields.");
-        } catch (Exception ex) {
-            Logger.error("Inventory import failed", ex);
-            response.addError("database", "Inventory could not be saved. No quantities were changed.");
-        }
-        return response;
-    }
-
-    /** Parses one RFC 4180-style CSV record, including quoted commas and quotes. */
-    private List<String> parseCsvLine(String line) {
-        List<String> values = new ArrayList<>();
-        StringBuilder value = new StringBuilder();
-        boolean inQuotes = false;
-
-        for (int index = 0; index < line.length(); index++) {
-            char character = line.charAt(index);
-            if (character == '"') {
-                if (inQuotes && index + 1 < line.length() && line.charAt(index + 1) == '"') {
-                    value.append('"');
-                    index++;
-                } else {
-                    inQuotes = !inQuotes;
-                }
-            } else if (character == ',' && !inQuotes) {
-                values.add(value.toString());
-                value.setLength(0);
-            } else {
-                value.append(character);
-            }
-        }
-
-        if (inQuotes) {
-            throw new IllegalArgumentException("CSV row has an unclosed quoted value.");
-        }
-        values.add(value.toString());
-        return values;
     }
 
     public int sum(int[] arr){

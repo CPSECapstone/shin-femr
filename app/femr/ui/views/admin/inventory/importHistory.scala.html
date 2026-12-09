@@ -1,0 +1,70 @@
+@(currentUser: femr.common.dtos.CurrentUser, trip: femr.common.models.MissionTripItem, items: java.util.List[femr.common.models.InventoryImportHistoryItem], assets: AssetsFinder)
+@import femr.ui.controllers.admin.routes.InventoryController
+@import femr.ui.views.html.layouts.admin
+@styles = {<link rel="stylesheet" href="@assets.path("css/admin/inventory.css")">}
+@admin("Import History", currentUser, styles = styles, assets = assets) {
+    <section class="admin-section">
+        <div class="admin-section__header">
+            <div>
+                <h2 class="admin-section__title">Import History</h2>
+                <p class="admin-section__description">@trip.getFriendlyTripTitle</p>
+            </div>
+            <a class="admin-button admin-button--secondary" href="@InventoryController.manageGet(trip.getId)">Back to inventory</a>
+        </div>
+        <p>The latest 25 CSV submissions for this trip, newest first. Older entries are automatically deleted when new submissions are recorded. Each submission records the medications saved during that attempt. Partially successful submissions saved some medications but left rows to correct. Canceling discards the remaining rows and does not undo medications already saved.</p>
+        @if(items.isEmpty) {
+            <p>No import history yet. History is available for imports made after this feature was added.</p>
+        } else {
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th scope="col">Uploaded at</th><th scope="col">Uploaded by</th><th scope="col">Filename</th><th scope="col">Result</th><th scope="col">Medications added</th><th scope="col">Medications updated</th><th scope="col">Details</th></tr></thead>
+                    <tbody>
+                    @for((item, index) <- items.toArray.toSeq.map(_.asInstanceOf[femr.common.models.InventoryImportHistoryItem]).zipWithIndex) {
+                        <tr class="inventory-import-history__@if(item.getSuccessful){success}else{@if(item.getOutcome == "Partially successful"){partial}else{failed}}">
+                            <td>@item.getUploadedAt</td><td>@item.getUploadedBy</td><td>@item.getFilename</td>
+                            <td>@item.getOutcome</td>
+                            <td>@if(item.getAdded != null) {@item.getAdded} else {—}</td>
+                            <td>@if(item.getUpdated != null) {@item.getUpdated} else {—}</td>
+                            <td><button type="button" class="inventory-import-history__toggle inventory-import-history__button" data-history-toggle aria-expanded="false" aria-controls="history-details-@index">Details</button></td>
+                        </tr>
+                        <tr id="history-details-@index" class="inventory-import-history__@if(item.getSuccessful){success}else{@if(item.getOutcome == "Partially successful"){partial}else{failed}}" hidden>
+                            <td colspan="7">
+                                <div class="inventory-import-history__columns">
+                                    <section>
+                                        <h3>Added Medications</h3>
+                                        @if(item.getAddedDetails != null && !item.getAddedDetails.isEmpty) {
+                                            @for(line <- item.getAddedDetails.split("\n")) {<p class="inventory-import-history__reason inventory-import-history__medication-detail">@line</p>}
+                                        } else {
+                                            @if(item.getAdded != null && item.getAdded == 0) {<p>None</p>} else {<p>Details unavailable</p>}
+                                        }
+                                    </section>
+                                    <section>
+                                        <h3>Updated Medications</h3>
+                                        @if(item.getUpdatedDetails != null && !item.getUpdatedDetails.isEmpty) {
+                                            @for(line <- item.getUpdatedDetails.split("\n")) {<p class="inventory-import-history__reason inventory-import-history__medication-detail">@line</p>}
+                                        } else {
+                                            @if(item.getUpdated != null && item.getUpdated == 0) {<p>None</p>} else {<p>Details unavailable</p>}
+                                        }
+                                    </section>
+                                    <section>
+                                        <h3>Failed Medications</h3>
+                                        @if(item.getSuccessful) {<p>None</p>} else {
+                                            @if(item.getErrorDetails == null || item.getErrorDetails.isEmpty) {<p>Details unavailable</p>} else {
+                                                @for(line <- item.getErrorDetails.split("\n").filter(_.trim.nonEmpty)) {
+                                                    <p class="inventory-import-history__reason">@if(line.matches("Row [0-9]+ failed:.*")) {<strong>@line.substring(0, line.indexOf(":") + 1)</strong>@line.substring(line.indexOf(":") + 1)} else {@line}</p>
+                                                }
+                                            }
+                                        }
+                                    </section>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+    </section>
+    <script src="@assets.path("js/admin/inventory-import-history.js")"></script>
+}

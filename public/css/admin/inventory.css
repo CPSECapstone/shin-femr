@@ -116,6 +116,99 @@
 
 }
 
+.inventory-import-preview {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    background: rgba(0, 0, 0, 0.45);
+}
+
+.inventory-import-preview__card {
+    width: min(960px, 100%);
+    max-height: calc(100vh - 3rem);
+    overflow: auto;
+    padding: 1.5rem;
+    border-radius: 6px;
+    background: #fff;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+}
+
+.inventory-import-preview__new td { background-color: #e5f6e9 !important; }
+.inventory-import-preview__table .preview-medication,
+.inventory-import-preview__table .preview-quantity {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: .65rem 2.5rem .65rem .75rem;
+    border: 2px solid #aeb8c8;
+    border-radius: 8px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+    cursor: text;
+}
+.inventory-import-preview__table .preview-quantity {
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+.inventory-import-preview__table .preview-quantity::-webkit-inner-spin-button,
+.inventory-import-preview__table .preview-quantity::-webkit-outer-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
+}
+.inventory-import-preview__table .preview-medication:focus,
+.inventory-import-preview__table .preview-quantity:focus {
+    outline: 3px solid #3156bd;
+    outline-offset: 2px;
+    border-color: #3156bd;
+    box-shadow: 0 0 0 4px #e8efff;
+}
+.inventory-import-preview__field { position: relative; display: block; }
+.inventory-import-preview__field > .material-symbols-outlined {
+    position: absolute;
+    right: .75rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 1.15rem;
+    color: #52627a;
+    pointer-events: none;
+}
+.inventory-import-preview__field:focus-within > .material-symbols-outlined { color: #3156bd; }
+.inventory-import-preview__table th .material-symbols-outlined,
+.inventory-import-preview__hint .material-symbols-outlined {
+    font-size: 1rem;
+    vertical-align: middle;
+}
+.inventory-import-preview__table input:hover { border-color: #647795; }
+.inventory-import-preview__error-row td { background-color: #fff5f5 !important; }
+.inventory-import-preview__invalid { border: 2px solid #c62828 !important; background: #ffebee !important; }
+.inventory-import-preview__error { display: block; color: #c62828; font-size: .85em; margin-top: .25rem; }
+.inventory-import-preview__removed { opacity: .5; text-decoration: line-through; }
+.inventory-import-preview__row-label { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.inventory-import-preview__status { display: inline-flex; align-items: center; justify-content: center; width: 20px; flex: 0 0 20px; line-height: 1; color: #16803c; font-size: 20px; font-weight: bold; }
+.inventory-import-preview__status--invalid { color: #d71920; }
+.inventory-import-preview__client-error { color: #c62828; min-height: 1.25em; }
+.inventory-import-preview__actions { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1rem; }
+.inventory-import-preview__actions form { margin: 0; }
+.inventory-import-history__details { overflow-wrap: anywhere; min-width: 180px; max-width: 360px; margin-top: .5rem; }
+.inventory-import-history__reason { white-space: pre-wrap; margin: 0 0 1rem; }
+.inventory-import-history__reason:last-child { margin-bottom: 0; }
+.inventory-import-history__medication-detail { text-transform: capitalize; }
+.inventory-import-history__toggle { color: #2454c6; text-decoration: underline; cursor: pointer; }
+.inventory-import-history__toggle:hover { color: #173b91; }
+.inventory-import-history__button { border: 0; padding: 0; background: transparent; font: inherit; }
+.inventory-import-history__columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 12px; }
+.inventory-import-history__columns section { min-width: 0; overflow-wrap: anywhere; }
+.inventory-import-history__columns h3 { font-size: 18px; font-weight: bold; margin: 0 0 12px; }
+@media (max-width: 700px) { .inventory-import-history__columns { grid-template-columns: 1fr; } }
+.admin-table .inventory-import-history__success > td { background-color: #e5f6e9; }
+.admin-table .inventory-import-history__partial > td { background-color: #fff4cc; }
+.admin-table .inventory-import-history__failed > td { background-color: #fde8e8; }
+
 #inventoryTable th{
 
     background-color: #2f2f2f;

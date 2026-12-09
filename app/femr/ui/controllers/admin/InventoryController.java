@@ -23,8 +23,20 @@ import controllers.AssetsFinder;
 import femr.business.services.core.*;
 import femr.common.dtos.CurrentUser;
 import femr.common.dtos.ServiceResponse;
+import femr.common.dtos.InventoryImportResponse;
+import femr.business.services.system.InventoryImportHistoryService;
+import femr.common.models.InventoryImportHistoryItem;
+import femr.data.daos.core.ICSVImportCacheRepository;
+import java.time.Instant;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import play.Logger;
 import femr.common.models.MedicationItem;
 import femr.common.models.MissionTripItem;
+import femr.common.models.CSVImportItem;
+import femr.common.models.CSVImportRowItem;
+import femr.common.models.CSVSubmitEditItem;
+import femr.common.models.CSVSubmitItem;
 import femr.data.models.mysql.Roles;
 import femr.ui.helpers.security.AllowedRoles;
 import femr.ui.helpers.security.FEMRAuthenticated;
@@ -32,7 +44,6 @@ import femr.ui.models.admin.inventory.*;
 import femr.ui.views.html.admin.inventory.custom;
 import femr.ui.views.html.admin.inventory.existing;
 import femr.ui.views.html.admin.inventory.manage;
-import femr.util.stringhelpers.FormularyCsvTemplate;
 import play.data.DynamicForm;
 import play.data.Form;
 import play.data.FormFactory;
@@ -44,7 +55,9 @@ import play.mvc.Security;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Security.Authenticated(FEMRAuthenticated.class)
 @AllowedRoles({Roles.ADMINISTRATOR, Roles.SUPERUSER})
@@ -57,6 +70,9 @@ public class InventoryController extends Controller {
     private final IMedicationService medicationService;
     private final IMissionTripService missionTripService;
     private final ISessionService sessionService;
+    private final InventoryImportHistoryService importHistoryService;
+    private final ICSVImportCacheRepository importCache;
+    private static final Map<String, PendingPreview> previews = new ConcurrentHashMap<>();
 
     @Inject
     public InventoryController(AssetsFinder assetsFinder,
@@ -65,7 +81,7 @@ public class InventoryController extends Controller {
                                IInventoryService inventoryService,
                                IMedicationService medicationService,
                                IMissionTripService missionTripService,
-                               ISessionService sessionService) {
+                               ISessionService sessionService, InventoryImportHistoryService importHistoryService, ICSVImportCacheRepository importCache) {
 
         this.assetsFinder = assetsFinder;
         this.formFactory = formFactory;
@@ -74,6 +90,8 @@ public class InventoryController extends Controller {
         this.medicationService = medicationService;
         this.missionTripService = missionTripService;
         this.sessionService = sessionService;
+        this.importHistoryService = importHistoryService;
+        this.importCache = importCache;
     }
 
     /**
@@ -86,7 +104,12 @@ public class InventoryController extends Controller {
      */
     public Result manageGet(Integer tripID) {
         CurrentUser currentUser = sessionService.retrieveCurrentUserSession();
+        return ok(manage.render(currentUser, createManageViewModel(tripID, currentUser, null), assetsFinder));
+    }
+
+    private ManageViewModelGet createManageViewModel(Integer tripID, CurrentUser currentUser, CSVImportItem importPreview) {
         ManageViewModelGet viewModel = new ManageViewModelGet();
+        viewModel.setImportPreview(importPreview);
 
         // if tripID = 0 display the user's current trip
         // otherwise use the trip they have selected
@@ -132,7 +155,7 @@ public class InventoryController extends Controller {
             viewModel.setMissionTripList(new ArrayList<>());
         }
 
-        return ok(manage.render(currentUser, viewModel, assetsFinder));
+        return viewModel;
     }
 
     /**
@@ -381,17 +404,19 @@ public class InventoryController extends Controller {
     public Result exportGet(int tripId) {
 
       ServiceResponse<String> exportServiceResponse = inventoryService.exportCSV(tripId);
-      if (exportServiceResponse.hasErrors()) {
-          flash("error", "The inventory file could not be exported.");
-          return redirect("/admin/inventory/" + tripId);
-      }
 
       SimpleDateFormat format = new SimpleDateFormat("MMddyy-HHmmss");
       String timestamp = format.format(new Date());
       String csvFileName = "inventory-"+timestamp+".csv";
       response().setHeader("Content-disposition", "attachment; filename=" + csvFileName);
 
-      return ok(exportServiceResponse.getResponseObject()).as("text/csv; charset=utf-8");
+      return ok(exportServiceResponse.getResponseObject()).as("application/x-download");
+    }
+
+    /** Downloads a starter file whose columns match the inventory CSV parser. */
+    public Result downloadTemplateGet() {
+        response().setHeader("Content-disposition", "attachment; filename=inventory-template.csv");
+        return ok("Medication,Quantity\n").as("text/csv; charset=utf-8");
     }
 
 
@@ -402,51 +427,206 @@ public class InventoryController extends Controller {
      *               trip if they do not select another trip
      * @return Result of importing
      */
-    public Result importCSV(int tripId) {
-
-        Http.MultipartFormData formData = request().body().asMultipartFormData();
-
-        if (formData == null || formData.getFiles().isEmpty()) {
-            System.out.println("CSV import failed: no file was uploaded.");
-            flash("error", "Please choose a CSV file to upload.");
-            return redirect("/admin/inventory/" + tripId);
+    private void recordImport(int tripId, CurrentUser user, String filename, Instant uploadedAt,
+                              ServiceResponse<String> result) {
+        try {
+            importHistoryService.record(tripId, user, filename, uploadedAt, result);
+        } catch (Exception ex) {
+            // An unavailable history store must not misreport or repeat a completed inventory write.
+            Logger.error("Could not save CSV import history", ex);
+            flash("warning", "The import result could not be saved to history. Check the inventory before uploading again.");
         }
+    }
 
-        // ServiceResponse<String> exportServiceResponse = inventoryService.exportCSV(tripId);
-        Http.MultipartFormData.FilePart uploadedFile = (Http.MultipartFormData.FilePart) formData.getFiles().get(0);
-
-        if (uploadedFile.getFilename() == null
-                || uploadedFile.getFilename().trim().isEmpty()) {
-            System.out.println("CSV import failed: no file was selected.");
-            flash("error", "Please choose a CSV file to upload.");
-            return redirect("/admin/inventory/" + tripId);
-        }
-
-        CurrentUser currentUser = sessionService.retrieveCurrentUserSession();
-
-        if (!uploadedFile.getFilename().toLowerCase(java.util.Locale.ROOT).endsWith(".csv")) {
-            flash("error", "Choose a comma-delimited .csv inventory file.");
-            return redirect("/admin/inventory/" + tripId);
-        }
-
-        ServiceResponse<String> importServiceResponse = inventoryService.importCSV(tripId,uploadedFile.getFile(),currentUser);
-
-        if (!importServiceResponse.hasErrors()) {
-            return redirect("/admin/inventory/" + tripId);
-        } else {
-            System.out.println("CSV import failed: "
-                    + importServiceResponse.getErrors());
-            flash("error", String.join(" ", importServiceResponse.getErrors().values()));
+    public Result importHistoryGet(int tripId) {
+        CurrentUser user = sessionService.retrieveCurrentUserSession();
+        ServiceResponse<MissionTripItem> trip = missionTripService.retrieveAllTripInformationByTripId(tripId);
+        if (trip.hasErrors() || trip.getResponseObject() == null) return notFound("Trip not found.");
+        try {
+            List<InventoryImportHistoryItem> items = importHistoryService.list(tripId);
+            return ok(femr.ui.views.html.admin.inventory.importHistory.render(
+                    user, trip.getResponseObject(), items, assetsFinder));
+        } catch (Exception ex) {
+            Logger.error("Could not load CSV import history", ex);
+            flash("error", "Import history is temporarily unavailable. Please try again.");
             return redirect("/admin/inventory/" + tripId);
         }
     }
 
-    /**
-     * Downloads a starter file whose columns match the formulary CSV importer.
-     */
-    public Result downloadTemplateGet() {
-        response().setHeader("Content-disposition", "attachment; filename=formulary-template.csv");
-        return ok(FormularyCsvTemplate.getCsv()).as("text/csv");
+    public Result importCSV(int tripId) { return parseCSV(tripId); }
+
+    /** Parses an uploaded CSV and renders it for review without applying changes. */
+    public Result parseCSV(int tripId) {
+        CurrentUser user = sessionService.retrieveCurrentUserSession();
+        Instant uploadedAt = Instant.now();
+        String filename = null;
+        try {
+            Http.MultipartFormData data = request().body().asMultipartFormData();
+            Http.MultipartFormData.FilePart file = data == null || data.getFiles().isEmpty() ? null
+                    : (Http.MultipartFormData.FilePart) data.getFiles().get(0);
+            filename = file == null ? null : file.getFilename();
+            if (filename == null || filename.trim().isEmpty()) {
+                throw new IllegalArgumentException("Please choose a CSV file to upload.");
+            }
+            ServiceResponse<CSVImportItem> parsed;
+            synchronized (importCache) {
+                try { parsed = inventoryService.parseCSV(file.getFile()); }
+                finally { importCache.setCache(new ArrayList<>()); }
+            }
+            if (parsed.hasErrors()) throw new IllegalArgumentException(String.join(" ", parsed.getErrors().values()));
+            CSVImportItem preview = parsed.getResponseObject();
+            if (!preview.getCSVFormatErrors().isEmpty()) {
+                throw new IllegalArgumentException(String.join(" ", preview.getCSVFormatErrors()));
+            }
+            if (preview.getCSVImportRowItems().isEmpty()) {
+                throw new IllegalArgumentException("The CSV contains no medication rows.");
+            }
+            return renderPreview(tripId, user, new PendingPreview(user.getId(), tripId, filename, uploadedAt, preview));
+        } catch (Exception ex) {
+            Logger.warn("CSV preview failed", ex);
+            ServiceResponse<String> failure = new ServiceResponse<>();
+            failure.addError("file", ex instanceof IllegalArgumentException ? ex.getMessage()
+                    : "Could not read the CSV file. Check its columns and values.");
+            flash("error", String.join(" ", failure.getErrors().values()));
+            recordImport(tripId, user, filename, uploadedAt, failure);
+            return redirect("/admin/inventory/" + tripId);
+        }
+    }
+
+    protected Result renderPreview(int tripId, CurrentUser user, PendingPreview pending) {
+        previews.entrySet().removeIf(entry -> entry.getValue().expiresAt < System.currentTimeMillis());
+        String token = UUID.randomUUID().toString();
+        previews.put(token, pending);
+        return renderPreviewPage(tripId, user, pending, token);
+    }
+
+    protected Result renderPreviewPage(int tripId, CurrentUser user, PendingPreview pending, String token) {
+        ManageViewModelGet model = createManageViewModel(tripId, user, pending.rows);
+        model.setPendingImportToken(token);
+        return ok(manage.render(user, model, assetsFinder));
+    }
+
+    private PendingPreview claimPreview(String token, int tripId, int userId) {
+        if (token == null) return null;
+        PendingPreview pending = previews.get(token);
+        if (pending == null || pending.userId != userId || pending.tripId != tripId) return null;
+        if (!previews.remove(token, pending) || pending.expiresAt < System.currentTimeMillis()) return null;
+        return pending;
+    }
+
+    public Result cancelCSV(int tripId) {
+        claimPreview(formFactory.form().bindFromRequest().get("pendingImportToken"), tripId,
+                sessionService.retrieveCurrentUserSession().getId());
+        return redirect("/admin/inventory/" + tripId);
+    }
+
+    protected static class PendingPreview {
+        final int userId, tripId;
+        final String filename;
+        final Instant uploadedAt;
+        final CSVImportItem rows;
+        final long expiresAt = System.currentTimeMillis() + 30 * 60 * 1000;
+        PendingPreview(int userId, int tripId, String filename, Instant uploadedAt, CSVImportItem rows) {
+            this.userId = userId; this.tripId = tripId; this.filename = filename;
+            this.uploadedAt = uploadedAt; this.rows = rows;
+        }
+    }
+
+    /** Applies the user's edits and deletions to the CSV rows currently held by the import cache. */
+    public Result submitCSV(int tripId) {
+        DynamicForm form = formFactory.form().bindFromRequest();
+        Map<Long, CSVSubmitEditItem> edits = new HashMap<>();
+        CSVSubmitItem submitItem = new CSVSubmitItem();
+
+        for (Map.Entry<String, String> entry : form.data().entrySet()) {
+            String[] field = entry.getKey().split("\\.");
+            if (field.length != 3 || !"preview".equals(field[0])) continue;
+            long recordNumber;
+            try {
+                recordNumber = Long.parseLong(field[1]);
+            } catch (NumberFormatException ex) {
+                continue;
+            }
+
+            if ("removed".equals(field[2]) && "true".equals(entry.getValue())) {
+                submitItem.addToDeletions(recordNumber);
+                continue;
+            }
+            if ("medication".equals(field[2]) || "quantity".equals(field[2])) {
+                CSVSubmitEditItem edit = edits.computeIfAbsent(recordNumber, ignored -> new CSVSubmitEditItem());
+                if ("medication".equals(field[2])) edit.setMedication(entry.getValue());
+                else edit.setQuantity(entry.getValue());
+            }
+        }
+        edits.forEach(submitItem::addToEdits);
+
+        CurrentUser currentUser = sessionService.retrieveCurrentUserSession();
+        PendingPreview pending = claimPreview(form.get("pendingImportToken"), tripId, currentUser.getId());
+        if (pending == null) {
+            flash("error", "This preview has expired or was already submitted. Please upload the CSV again.");
+            return redirect("/admin/inventory/" + tripId);
+        }
+        // Removing every pending row is cancellation, not a successful zero-row import.
+        boolean hasRows = pending.rows.getCSVImportRowItems().stream()
+                .anyMatch(row -> !submitItem.getDeletions().contains(row.getRecordNumber()));
+        if (!hasRows) return redirect("/admin/inventory/" + tripId);
+        try {
+            ServiceResponse<CSVImportItem> response;
+            synchronized (importCache) {
+                try {
+                    importCache.setCache(pending.rows.getCSVImportRowItems());
+                    response = inventoryService.submitCSV(tripId, currentUser, submitItem);
+                } finally { importCache.setCache(new ArrayList<>()); }
+            }
+            CSVImportItem remaining = response.getResponseObject();
+            InventoryImportResponse result = new InventoryImportResponse();
+            if (remaining != null) {
+                result.complete(remaining.getMedicationsAdded(), remaining.getMedicationsUpdated());
+                result.setMedicationDetails(remaining.getAddedDetails(), remaining.getUpdatedDetails());
+            }
+            if (response.hasErrors() || remaining == null) {
+                result.addError("import", "The import could not be completed. Check the inventory before retrying.");
+            } else if (!remaining.getCSVImportRowItems().isEmpty() || !remaining.getCSVFormatErrors().isEmpty()) {
+                int errorIndex = 0;
+                for (String error : remaining.getCSVFormatErrors()) {
+                    result.addError("format-" + errorIndex++, error);
+                }
+                for (CSVImportRowItem row : remaining.getCSVImportRowItems()) {
+                    String prefix = "Row " + row.getRecordNumber() + " failed: ";
+                    String nameError = row.getMedicationCellItem().getCellError();
+                    String quantityError = row.getQuantityCellItem().getCellError();
+                    if (nameError != null) result.addError("row-" + errorIndex++, prefix
+                            + ("Invalid medication".equals(nameError) ? "Medication name was missing."
+                            : nameError.startsWith("Duplicate medication names detected.") ? "Duplicate medication names were detected." : nameError));
+                    if (quantityError != null) {
+                        String quantityValue = row.getQuantityCellItem().getValue();
+                        result.addError("row-" + errorIndex++, prefix
+                                + (quantityValue == null || quantityValue.trim().isEmpty()
+                                ? "Quantity was missing." : "Quantity was not a valid whole number."));
+                    }
+                    if (row.getRowSubmitError() != null) result.addError("row-" + errorIndex++, prefix
+                            + "Medication could not be saved to the inventory.");
+                }
+                if (!result.hasErrors()) result.addError("import", "Some rows were not imported. Correct the highlighted rows and submit again.");
+            }
+            recordImport(tripId, currentUser, pending.filename, pending.uploadedAt, result);
+            if (!result.hasErrors()) {
+                flash("success", result.getResponseObject());
+                return redirect("/admin/inventory/" + tripId);
+            }
+            if (remaining != null && !remaining.getCSVImportRowItems().isEmpty()) {
+                return renderPreview(tripId, currentUser, new PendingPreview(currentUser.getId(), tripId,
+                        pending.filename, pending.uploadedAt, remaining));
+            }
+            flash("error", String.join(" ", result.getErrors().values()));
+        } catch (Exception ex) {
+            Logger.error("CSV submission failed", ex);
+            ServiceResponse<String> failure = new ServiceResponse<>();
+            failure.addError("import", "The import could not be completed. Check the inventory before retrying.");
+            recordImport(tripId, currentUser, pending.filename, pending.uploadedAt, failure);
+            flash("error", failure.getErrors().get("import"));
+        }
+        return redirect("/admin/inventory/" + tripId);
     }
 
     /**
