@@ -114,6 +114,33 @@ test('an explicit strength filters both literal and fuzzy matches', () => {
     assert.equal(inventory.search('').length, 7);
 });
 
+test('a matching strength does not admit a different medication name', () => {
+    const inventory = setup([
+        ['4', 'Metformin 500 mg']
+    ]);
+
+    assert.deepEqual(inventory.search('amoxcillin 500mg'), ['Amoxicillin 500 mg']);
+});
+
+test('changing and removing a strength updates the results in the same search box', () => {
+    const inventory = setup([
+        ['4', 'Amoxicillin 250 mg']
+    ]);
+
+    assert.deepEqual(inventory.search('amoxcillin 500mg'), ['Amoxicillin 500 mg']);
+    assert.deepEqual(inventory.search('amoxcillin 250mg'), ['Amoxicillin 250 mg']);
+    assert.deepEqual(inventory.search('amoxcillin'), ['Amoxicillin 500 mg', 'Amoxicillin 250 mg']);
+});
+
+test('percentage strengths match the requested amount exactly', () => {
+    const inventory = setup([
+        ['4', 'Hydrocortisone 1%'],
+        ['5', 'Hydrocortisone 0.5%']
+    ]);
+
+    assert.deepEqual(inventory.search('hydrocortison 1%'), ['Hydrocortisone 1%']);
+});
+
 test('decimals and compact strengths compare as whole amounts with the same unit', () => {
     const inventory = setup([
         ['4', 'Dexamethasone 0.50 mg'],
