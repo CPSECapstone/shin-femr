@@ -187,31 +187,6 @@ var manageInventoryFeature = {
     }
 };
 
-function normalizeInventoryStrengthAmount(amount) {
-    var parts = amount.split('.');
-    var whole = parts[0].replace(/^0+/, '') || '0';
-    var fraction = (parts[1] || '').replace(/0+$/, '');
-    return fraction ? whole + '.' + fraction : whole;
-}
-
-function parseInventoryStrengths(value) {
-    // Use the units seeded for the formulary, including common concentration denominators.
-    var amount = '(\\d+(?:\\.\\d+)?|\\.\\d+)';
-    var unit = '(mcg|mg|gr|iu|oz|ml|g|u|%)';
-    var denominator = `(?:\\s*/\\s*(?:${amount}\\s*)?(ml|dl|l|g))?`;
-    var pattern = new RegExp(`(^|[^\\p{L}\\p{N}.,])${amount}\\s*${unit}${denominator}(?![\\p{L}\\p{N}])`, 'giu');
-    var strengths = [];
-    var text = value.replace(pattern, function(match, separator, value, unit, denominatorValue, denominatorUnit) {
-        var strength = normalizeInventoryStrengthAmount(value) + unit.toLowerCase();
-        if (denominatorUnit) {
-            strength += '/' + normalizeInventoryStrengthAmount(denominatorValue || '1') + denominatorUnit.toLowerCase();
-        }
-        strengths.push(strength);
-        return separator;
-    });
-    return { text: text, strengths: strengths };
-}
-
 $(document).ready(function () {
 
     $("#addNewIngredient").click(function(){
@@ -235,50 +210,33 @@ $(document).ready(function () {
     // Exposed so the language fetch callback can call it with translated strings.
     // Safe to call multiple times — the isDataTable guard prevents double init.
     window.initInventoryTable = function(dtLang) {
-        var $inventoryTable = $('#inventoryTable');
-        if (!$inventoryTable.length) return;
+        if (!$('#inventoryTable').length) return;
         if ($.fn.DataTable && $.fn.DataTable.isDataTable('#inventoryTable')) return;
-        var table = $inventoryTable.DataTable({
+        var table = $('#inventoryTable').DataTable({
             columnDefs: [{ orderable: false, targets: [4] }],
             language: dtLang || {}
         });
-        var tableNode = table.table().node();
         var medications = [];
-        var strengthsByRow = new Map();
         table.rows().every(function() {
-            var index = this.index();
-            var name = this.node().cells[1].textContent;
-            medications.push({ index: index, name: name });
-            strengthsByRow.set(index, new Set(parseInventoryStrengths(name).strengths));
+            medications.push({ index: this.index(), name: this.data()[1] });
         });
         var fuse = new Fuse(medications, { keys: ['name'], threshold: 0.25, ignoreLocation: true });
-        var requestedStrengths = [];
         var searchExpression = null;
-        var fuzzyRows = new Set();
+        var fuzzyRows = {};
         $.fn.dataTable.ext.search.push(function(settings, data, index) {
-            if (settings.nTable !== tableNode) return true;
-            var rowStrengths = strengthsByRow.get(index);
-            if (!requestedStrengths.every(function(strength) { return rowStrengths && rowStrengths.has(strength); })) {
-                return false;
-            }
-            return !searchExpression || searchExpression.test(data.join('  ')) || fuzzyRows.has(index);
+            if (settings.nTable !== table.table().node() || !searchExpression) return true;
+            return searchExpression.test(data.join('  ')) || !!fuzzyRows[index];
         });
         $('#inventoryTable_filter input').off('.DT').on('input', function() {
             var query = this.value;
-            var parsed = parseInventoryStrengths(query);
-            requestedStrengths = parsed.strengths;
-            if (requestedStrengths.length) {
-                query = parsed.text.replace(/\s+/g, ' ').trim();
-            }
             searchExpression = query ? $.fn.dataTable.ext.internal._fnFilterCreateSearch(query, false, true, true) : null;
-            fuzzyRows.clear();
+            fuzzyRows = {};
             if (query.trim().length >= 3) {
-                fuse.search(query).forEach(function(result) { fuzzyRows.add(result.item.index); });
+                fuse.search(query).forEach(function(result) { fuzzyRows[result.item.index] = true; });
             }
             table.draw();
         });
-        // The custom filter owns the query. Keep DataTables from resetting the input on redraw.
-        $inventoryTable.off('search.dt.DT').on('draw.dt', function() {
+        $('#inventoryTable').on('draw.dt', function() {
             manageInventoryFeature.bindEditCurrentQuantityButtonClick();
             manageInventoryFeature.bindEditTotalQuantityButtonClick();
             manageInventoryFeature.bindEditCurrentQuantityEnterKey();
