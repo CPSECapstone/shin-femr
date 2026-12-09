@@ -7,24 +7,45 @@ const vm = require('node:vm');
 const Fuse = require('../../public/js/libraries/fuse.js');
 const source = fs.readFileSync(path.join(__dirname, '../../public/js/admin/inventory.js'), 'utf8');
 
-function setup() {
+function setup(extraRows = []) {
     const rows = [
         ['1', 'Amoxicillin 500 mg', '10', '20', '2024-01-01', 'Alice'],
         ['2', 'Ibuprofen 200 mg', '5', '10', '2024-01-02', 'Bob'],
-        ['3', 'Paracetamol', '3', '4', '2024-01-03', 'Carol']
+        ['3', 'Paracetamol', '3', '4', '2024-01-03', 'Carol'],
+        ...extraRows
     ];
     const node = {};
     const filters = [];
     let inputHandler;
     let visible = rows;
+    let useNativeSearchValue = true;
+    const input = { value: '', off() { return this; }, on(event, handler) { inputHandler = handler; return this; } };
     const table = {
-        rows() { return { every(callback) { rows.forEach((row, index) => callback.call({ index: () => index, data: () => row })); } }; },
+        rows() {
+            return { every(callback) {
+                rows.forEach((row, index) => callback.call({
+                    index: () => index,
+                    data: () => row,
+                    node: () => ({ cells: row.map(value => ({ textContent: value })) })
+                }));
+            } };
+        },
         table() { return { node: () => node }; },
-        draw() { visible = rows.filter((row, index) => filters.every(filter => filter({ nTable: node }, row, index))); }
+        draw() {
+            if (useNativeSearchValue) input.value = '';
+            visible = rows.filter((row, index) => filters.every(filter => filter({ nTable: node }, row, index)));
+        }
     };
-    const input = { off() { return this; }, on(event, handler) { inputHandler = handler; return this; } };
     const empty = { length: 0, click() { return this; }, each() { return this; }, unbind() { return this; }, keypress() { return this; } };
-    const inventory = { length: 1, DataTable: () => table, on() { return this; } };
+    const inventory = {
+        length: 1,
+        DataTable: () => table,
+        off(event) {
+            if (event === 'search.dt.DT') useNativeSearchValue = false;
+            return this;
+        },
+        on() { return this; }
+    };
     function $(selector) {
         if (selector === document) return { ready(callback) { callback(); } };
         if (selector === '#inventoryTable') return inventory;
@@ -43,7 +64,12 @@ function setup() {
     vm.runInNewContext(source, { $, document, window, Fuse });
     window.initInventoryTable({});
     return {
-        search(query) { inputHandler.call({ value: query }); return visible.map(row => row[1]); },
+        search(query) {
+            input.value = query;
+            inputHandler.call(input);
+            return visible.map(row => row[1]);
+        },
+        redraw() { table.draw(); return input.value; },
         filters
     };
 }
@@ -69,4 +95,65 @@ test('other columns, smart searches, and clearing the search keep working', () =
     assert.equal(inventory.search('').length, 3);
     assert.equal(inventory.search('   ').length, 3);
     assert.equal(inventory.filters[0]({ nTable: {} }, [], 0), true);
+});
+
+test('an explicit strength filters both literal and fuzzy matches', () => {
+    const inventory = setup([
+        ['4', 'Amoxicillin 250 mg'],
+        ['5', 'Amoxicillin 1500 mg'],
+        ['6', 'Amoxicillin 500 mcg'],
+        ['7', 'Other medication', '500', '500', '2024-01-07', 'Kim']
+    ]);
+
+    assert.deepEqual(inventory.search('amoxcillin 500 mg'), ['Amoxicillin 500 mg']);
+    assert.deepEqual(inventory.search('amoxicillin 500 mg'), ['Amoxicillin 500 mg']);
+    assert.deepEqual(inventory.search('  AMOXCILLIN   500MG  '), ['Amoxicillin 500 mg']);
+    assert.deepEqual(inventory.search('500 mg'), ['Amoxicillin 500 mg']);
+    assert.deepEqual(inventory.search('amoxicillin 900 mg'), []);
+    assert.deepEqual(inventory.search('500 Kim'), ['Other medication']);
+    assert.equal(inventory.search('').length, 7);
+});
+
+test('decimals and compact strengths compare as whole amounts with the same unit', () => {
+    const inventory = setup([
+        ['4', 'Dexamethasone 0.50 mg'],
+        ['5', 'Dexamethasone 50 mg'],
+        ['6', 'Dexamethasone 10.5 mg'],
+        ['7', 'Dexamethasone 0.5mcg'],
+        ['8', 'Dexamethasone 0.5mg']
+    ]);
+
+    assert.deepEqual(inventory.search('dexamethasone .5MG'), ['Dexamethasone 0.50 mg', 'Dexamethasone 0.5mg']);
+});
+
+test('concentration searches require matching numerator and denominator', () => {
+    const inventory = setup([
+        ['4', 'Suspension 250 mg / 5 mL'],
+        ['5', 'Suspension 250 mg/10mL'],
+        ['6', 'Suspension 250 mg/mL'],
+        ['7', 'Suspension 250 mg'],
+        ['8', 'Suspension 200 mg/5 mL']
+    ]);
+
+    assert.deepEqual(inventory.search('suspensoin 250mg/5ml'), ['Suspension 250 mg / 5 mL']);
+    assert.deepEqual(inventory.search('250mg/1ml'), ['Suspension 250 mg/mL']);
+    assert.deepEqual(inventory.search('suspension 250mg'), ['Suspension 250 mg']);
+});
+
+test('combination medications must contain every requested strength', () => {
+    const inventory = setup([
+        ['4', 'Co-amoxiclav 500 mg amoxicillin / 125 mg clavulanate (tabs)'],
+        ['5', 'Co-amoxiclav 500 mg amoxicillin / 62.5 mg clavulanate (tabs)'],
+        ['6', 'Co-amoxiclav 250 mg amoxicillin / 125 mg clavulanate (tabs)']
+    ]);
+
+    assert.deepEqual(inventory.search('co-amoxclav 500mg 125mg'), [
+        'Co-amoxiclav 500 mg amoxicillin / 125 mg clavulanate (tabs)'
+    ]);
+});
+
+test('a redraw keeps the visible query in sync with the filtered results', () => {
+    const inventory = setup();
+    inventory.search('amoxcillin 500 mg');
+    assert.equal(inventory.redraw(), 'amoxcillin 500 mg');
 });
