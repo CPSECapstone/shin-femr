@@ -593,11 +593,20 @@ public class InventoryController extends Controller {
                 }
                 for (CSVImportRowItem row : remaining.getCSVImportRowItems()) {
                     String prefix = "Row " + row.getRecordNumber() + " failed: ";
+                    String medication = row.getMedicationCellItem().getValue();
+                    if (medication != null && !medication.trim().isEmpty()) {
+                        prefix += "Medication \"" + medication.replaceAll("[\\r\\n]+", " ") + "\". ";
+                    }
                     String nameError = row.getMedicationCellItem().getCellError();
                     String quantityError = row.getQuantityCellItem().getCellError();
+                    String duplicateRows = remaining.getCSVImportRowItems().stream()
+                            .filter(candidate -> medication != null && medication.equals(candidate.getMedicationCellItem().getValue()))
+                            .map(CSVImportRowItem::getRecordNumber).distinct().sorted()
+                            .map(String::valueOf).collect(java.util.stream.Collectors.joining(", "));
                     if (nameError != null) result.addError("row-" + errorIndex++, prefix
                             + ("Invalid medication".equals(nameError) ? "Medication name was missing."
-                            : nameError.startsWith("Duplicate medication names detected.") ? "Duplicate medication names were detected." : nameError));
+                            : nameError.startsWith("Duplicate medication names detected.")
+                            ? "Duplicate medication names were detected in rows " + duplicateRows + "." : nameError));
                     if (quantityError != null) {
                         String quantityValue = row.getQuantityCellItem().getValue();
                         result.addError("row-" + errorIndex++, prefix
