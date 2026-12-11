@@ -44,6 +44,10 @@ public class MedicationItem {
     private DateTime isDeleted;
     private String timeAdded;
     private String createdBy;
+    private Double burnRatePerWeek;
+
+    public Double getBurnRatePerWeek() { return burnRatePerWeek; }
+    public void setBurnRatePerWeek(Double burnRatePerWeek) { this.burnRatePerWeek = burnRatePerWeek; }
 
     public MedicationItem() {
         this.activeIngredients = new ArrayList<>();

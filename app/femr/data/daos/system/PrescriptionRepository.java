@@ -214,4 +214,13 @@ public class          PrescriptionRepository implements IPrescriptionRepository 
         return patientPrescriptions;
     }
 
+    @Override
+    public List<? extends IPatientPrescription> retrieveDispensedByTrip(int tripId, DateTime start, DateTime end) {
+        return QueryProvider.getPatientPrescriptionQuery().where()
+                .eq("patientEncounter.missionTrip.id", tripId)
+                .ge("dateDispensed", start)
+                .le("dateDispensed", end)
+                .findList();
+    }
+
 }

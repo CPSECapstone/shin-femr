@@ -345,9 +345,7 @@ public class MedicationRepository implements IMedicationRepository {
             Query<Medication> medicationQuery = QueryProvider.getMedicationQuery()
                     .where()
                     .eq("medicationInventory.missionTrip.id", tripId)
-                    .isNotNull("conceptMedicationForm")
                     .isNull("medicationInventory.isDeleted")
-                    .gt("medicationInventory.quantityCurrent", 0)
                     .orderBy("name");
 
             response = medicationQuery.findList();

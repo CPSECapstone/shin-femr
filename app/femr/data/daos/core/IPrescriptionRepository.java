@@ -95,5 +95,8 @@ public interface IPrescriptionRepository {
      * @param endDT date time that the prescriptions must be less than
      * @return a list of  prescriptions, not null
      */
+    /** Dispensed prescriptions for a trip in the inclusive time window. */
+    List<? extends IPatientPrescription> retrieveDispensedByTrip(int tripId, DateTime start, DateTime end);
+
     public List<? extends IPatientPrescription> retrieveAllPrescriptionsByMedicationId(int med_id, DateTime startDT, DateTime endDT);
 }

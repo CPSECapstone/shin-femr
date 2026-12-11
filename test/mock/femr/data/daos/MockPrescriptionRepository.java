@@ -89,4 +89,9 @@ public class MockPrescriptionRepository implements IPrescriptionRepository {
     public List<? extends IPatientPrescription> retrieveAllPrescriptionsByMedicationId(int med_id, DateTime startDT, DateTime endDT) {
         return Collections.emptyList();
     }
+    @Override
+    public List<? extends IPatientPrescription> retrieveDispensedByTrip(int tripId, DateTime start, DateTime end) {
+        return Collections.emptyList();
+    }
+
 }

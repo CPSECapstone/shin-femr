@@ -24,12 +24,12 @@ var prescriptionFeature = {
     },
     medicationTypeaheadMatcher: function(strs) {
         return function findMatches(q, cb) {
-            var substrRegex = new RegExp(q, 'i'); //Regex used to determine if a string contains substring 'q'
+            var query = q.toLowerCase();
             var matches = []; //Array to be populated with matches
 
             //Iterate through medication and find matches
             $.each(strs.medication, function (i, med) {
-                if (substrRegex.test(med.name)) {
+                if (med.name.toLowerCase().indexOf(query) !== -1) {
                     med.value = med.name;
                     matches.push(
                         med

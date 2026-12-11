@@ -70,7 +70,7 @@ var prescriptionFeature = {
     administrationTypeaheadData: [],
     allPrescriptions: $('.newPrescriptionsContainer').find('.prescriptionRow'),
     refreshSelectors: function () {
-        prescriptionFeature.allPrescriptions = $(prescriptionFeature.allPrescriptions.selector);
+        prescriptionFeature.allPrescriptions = $(".newPrescriptionsContainer .prescriptionRow");
     },
     initializeMedicationTypeahead: function() {
         return $.getJSON("/search/typeahead/medicationsWithID", function (data) {
@@ -84,7 +84,7 @@ var prescriptionFeature = {
                 keys: ['name']
             }
 
-            const fuse = new Fuse(strs.medication, options)
+            const fuse = new Fuse(prescriptionFeature.medicationTypeaheadData.medication || [], options)
             const searchResults = fuse.search(q);
             const displayResults = searchResults.map(obj => {
                 var item = obj.item;
@@ -94,9 +94,11 @@ var prescriptionFeature = {
             cb(displayResults);
         };
     },
-    // Only adds typeahead to the last prescription row
     addMedicationTypeahead: function() {
-        var $element = prescriptionFeature.allPrescriptions.last().find(".medicationName");
+        prescriptionFeature.refreshSelectors();
+        prescriptionFeature.allPrescriptions.find(".medicationName").each(function() {
+        var $element = $(this);
+        if ($element.data("ttTypeahead")) return;
         $element.typeahead({ hint: true, highlight: true },
             {
                 displayKey: 'value',
@@ -118,6 +120,7 @@ var prescriptionFeature = {
                 // triggered when text is entered that is not part of the autocomplete
                 var $medicationID = $(this).closest(".prescriptionRow").find(".medicationID");
                 $medicationID.val("");
+        });
         });
     },
     setupNewPrescriptionRow: function(skipTypeahead) {

@@ -30,13 +30,13 @@ import femr.common.models.*;
 import femr.data.IDataModelMapper;
 import femr.data.daos.core.*;
 import femr.data.models.core.*;
-import femr.data.models.mysql.BurnRate;
 import femr.util.calculations.dateUtils;
 import femr.util.stringhelpers.CSVParserWrapper;
 import femr.util.stringhelpers.CSVWriterGson;
 import femr.util.stringhelpers.GsonFlattener;
 import org.apache.commons.csv.CSVRecord;
-import org.ejml.simple.SimpleMatrix;
+import org.apache.commons.csv.CSVFormat;
+import org.apache.commons.csv.CSVPrinter;
 import org.joda.time.DateTime;
 import play.Logger;
 
@@ -93,6 +93,13 @@ public class InventoryService implements IInventoryService {
         }
 
         List<MedicationItem> medicationItems = new ArrayList<>();
+        Map<Integer, Long> dispensed;
+        try {
+            dispensed = getDispensedTotals(tripId);
+        } catch (Exception ex) {
+            response.addError("exception", ex.getMessage());
+            return response;
+        }
 
         for (IMedicationInventory m : medicationsInventory) {
 
@@ -110,8 +117,11 @@ public class InventoryService implements IInventoryService {
             } else {
                 timeStamp = dateUtils.convertTimeToString(m.getTimeAdded());
             }
-            medicationItems.add(itemModelMapper.createMedicationItem(m.getMedication(), m.getQuantityCurrent(),
-                    m.getQuantityInitial(), m.getIsDeleted(), timeStamp, name));
+            MedicationItem item = itemModelMapper.createMedicationItem(m.getMedication(), m.getQuantityCurrent(),
+                    m.getQuantityInitial(), m.getIsDeleted(), timeStamp, name);
+            Long total = dispensed.get(item.getId());
+            item.setBurnRatePerWeek(total == null ? null : Math.round(total / 3.0 * 100.0) / 100.0);
+            medicationItems.add(item);
         }
         response.setResponseObject(medicationItems);
 
@@ -698,180 +708,56 @@ public class InventoryService implements IInventoryService {
         return response;
     }
 
-    public int sum(int[] arr){
-        return Arrays.stream(arr).sum();
-    }
-
-    public Long sumL(Long[] arr){
-        Long all = 0L;
-        for (int i = 0; i<arr.length;i++){
-            all=Long.sum(all,arr[i]);
-        }
-        return all;
-    }
-
-    public Long[] piL(Long[] x, Long[] y){
-        Long[] pi = new Long[x.length];
-        for (int i = 0; i < x.length; i++) {
-            pi[i] = x[i] * y[i];
-        }
-        return pi;
-    }
-
-    public Long[] power(int[] arr, int deg){
-        Long[] po = new Long[arr.length];
-        for (int i = 0; i<arr.length;i++){
-            po[i] = (long) Math.pow(arr[i],deg);
-        }
-        return po;
-    }
-
-    @Override
-    public IBurnRate callPredictor(int medId, int tripId) {
-
-        // Initiate burn-rate
-        BurnRate burnRate = (BurnRate) burnRateRepository.retrieveBurnRateByMedIdAndTripId(medId, tripId);
-        if (burnRate == null)
-            burnRate = (BurnRate) burnRateRepository.createBurnRate(medId, null, DateTime.now(), tripId);
-
-        // Check Time slot passed
-        DateTime currentTime = DateTime.now();
-        DateTime startDT = new DateTime(currentTime.getMillis() - (7 * 3 * 24 * 3600000L));
-        Long timeSlot = 24L;
-        Long diffTime = timeSlot*7*3;
-        Long countTS = diffTime / timeSlot; // Count of Time slots passed
-
-        // If we are in new time slot
-        if (countTS >= 1L) {
-
-            int[] arrPP = new int[countTS.intValue()]; // X
-            Long[] arrTS = new Long[countTS.intValue()]; // Y
-
-            for (int c = 0; c < countTS; c++) {
-
-                List<? extends IPatientPrescription> listPP = prescriptionRepository.retrieveAllPrescriptionsByMedicationId(
-                        medId, new DateTime(Long.sum(startDT.getMillis(), c * timeSlot*3600000L))
-                        , new DateTime(Long.sum(startDT.getMillis(), (c + 1) * timeSlot*3600000L)));
-
-                int quantity = 0; // Accumulated quantity
-                for (IPatientPrescription pp : listPP) {
-                    quantity += pp.getAmount();
-                }
-
-                arrPP[c] = quantity;
-                arrTS[c] = Long.sum(startDT.getMillis()/3600000L, Long.sum(c * 10L, 5L) / 10L * timeSlot);
-
-            }
-
-            Long avgTime = Long.sum(currentTime.getMillis(), startDT.getMillis()) / (2*3600000L); // XBar (count of time slices)
-            int avgPrescriptions = sum(arrPP) / arrPP.length; // YBar
-
-            // initiate matrix
-            int dim = 2;
-            double[][] mX = new double[dim][dim];
-            double[][] mY = new double[dim][1];
-            for (int i=0; i<dim; i++){
-                for (int j=0; j<dim;j++){
-                    mX[i][j] = sumL(power(arrPP,i+j)); // Sigma X^ deg+i
-                }
-                mY[i][0] = sumL(piL(power(arrPP,i),arrTS)); // Sigma X^i * Y
-            }
-
-            SimpleMatrix smX = new SimpleMatrix(mX);
-            smX = smX.invert();
-            SimpleMatrix smY = new SimpleMatrix(mY);
-            SimpleMatrix result = smX.mult(smY);
-
-            String results ="";
-            for (int k=0;k<result.numRows();k++){
-                results=results.concat(String.valueOf(result.get(k,0)));
-                if(k!=result.numRows()-1)
-                    results=results.concat(":");
-            }
-            // Updating burn-rate
-            burnRate.setAs(results);
-            DateTime firstOfCurrentDt = new DateTime(Long.sum(startDT.getMillis(), countTS * timeSlot*3600000L));
-            burnRate.setCalculatedTime(firstOfCurrentDt);
-            burnRateRepository.updateBurnRate(burnRate);
-        }
-
-        return burnRate;
-    }
-
     @Override
     public ServiceResponse<String> exportShoppingListCSV(int tripId, int desiredWeeksOnHand) {
-
-        List<ShoppingListExportItem> shoppingListExportItems = createShoppingList(tripId, desiredWeeksOnHand);
-
-
-        // Convert export shopping list to json
-        Gson gson = new Gson();
-        GsonFlattener parser = new GsonFlattener();
-        List<Map<String, String>> flatJson = parser.parse(gson.toJsonTree(shoppingListExportItems).getAsJsonArray());
-
-        // Convert json to CSV
-        CSVWriterGson writer = new CSVWriterGson();
-        String csvString = writer.getAsCSV(flatJson, ShoppingListExportItem.getFieldOrder());
-
         ServiceResponse<String> response = new ServiceResponse<>();
-        response.setResponseObject(csvString.toString());
-
+        try {
+            StringBuilder csv = new StringBuilder();
+            try (CSVPrinter printer = new CSVPrinter(csv, CSVFormat.DEFAULT)) {
+                printer.printRecord(ShoppingListExportItem.getFieldOrder());
+                for (ShoppingListExportItem item : createShoppingList(tripId, desiredWeeksOnHand)) {
+                    printer.printRecord(item.getMedicationId(), item.getName(), item.getQuantity());
+                }
+            }
+            response.setResponseObject(csv.toString());
+        } catch (Exception ex) {
+            Logger.error("Unable to export shopping list", ex);
+            response.addError("export", "Unable to export the shopping list.");
+        }
         return response;
     }
 
-    @Override
-    public int getRequiredQuantity(int medId, int weeksCount) {
-        System.out.println("asdasda");
-        BurnRate burnRate = (BurnRate) burnRateRepository.retrieveBurnRateByMedId(medId);
-        if (burnRate == null){
-            return -1; //no prediction found
+    // Use a fixed 21-day window, including days without dispensing. This keeps
+    // the rate stable for sparse histories and automatically expires old use.
+    private Map<Integer, Long> getDispensedTotals(int tripId) {
+        DateTime end = DateTime.now();
+        List<? extends IPatientPrescription> prescriptions =
+                prescriptionRepository.retrieveDispensedByTrip(tripId, end.minusDays(21), end);
+        Map<Integer, Long> totals = new HashMap<>();
+        for (IPatientPrescription prescription : prescriptions) {
+            if (prescription.getMedication() == null || prescription.getAmount() == null || prescription.getAmount() < 0) continue;
+            int medicationId = prescription.getMedication().getId();
+            totals.merge(medicationId, prescription.getAmount().longValue(), Math::addExact);
         }
-        String as = burnRate.getAs();
-        String[] asArray = as.split(":",0);
-        Long yS = 0L;
-        Long yE = 0L;
-        Long xS = DateTime.now().getMillis()/3600000L;
-        Long xE = xS + (weeksCount * 7 * 24);
-        for (int i = 0; i < asArray.length; i++) {
-            Double asI = Double.parseDouble(asArray[i]);
-            int ci = (int) Math.ceil(asI / (i + 1) * 1000);
-            yS = Long.sum(yS, (long) (ci * (Math.pow(xS, i + 1))));
-            yE = Long.sum(yE, (long) (ci * (Math.pow(xE, i + 1))));
-        }
-        int requiredQ=(int) (Long.sum(yE, -yS));
-        if (requiredQ >0){
-            return (int) (Long.sum(yE, -yS));
-        }else {
-            return (int) (Long.sum(yE, 0));
-        }
+        return totals;
     }
 
     @Override
     public List<ShoppingListExportItem> createShoppingList(int tripId, int desiredWeeksOnHand) {
-
-        List<? extends IBurnRate> medicationBurnRates = burnRateRepository.retrieveAllBurnRatesByTripId(tripId);
-
-
-        List<ShoppingListExportItem> shoppingListExportItems = new ArrayList<>();
-        int quantity;
-        for (IBurnRate burnRate : medicationBurnRates) {
-            IMedicationInventory medicationInventory = medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(burnRate.getMedId(), tripId);
-
-            if (medicationInventory != null && burnRate.getAs() != "") {
-                quantity = getRequiredQuantity(burnRate.getMedId(), desiredWeeksOnHand);
-                System.out.println(quantity);
-                if (quantity > medicationInventory.getQuantityCurrent()) {
-                    shoppingListExportItems.add(new ShoppingListExportItem(itemModelMapper.createMedicationItem(
-                            medicationInventory.getMedication(),
-                            null,
-                            null,
-                            null,
-                            null,
-                            null
-                    ), quantity - medicationInventory.getQuantityCurrent()));
-                }
+        if (desiredWeeksOnHand < 0 || desiredWeeksOnHand > 100) throw new IllegalArgumentException("Invalid number of weeks");
+        List<ShoppingListExportItem> items = new ArrayList<>();
+        for (Map.Entry<Integer, Long> entry : getDispensedTotals(tripId).entrySet()) {
+            IMedicationInventory inventory = medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(entry.getKey(), tripId);
+            if (inventory == null || inventory.getIsDeleted() != null || inventory.getQuantityCurrent() == null || inventory.getMedication() == null) continue;
+            long quantity = (Math.multiplyExact(entry.getValue(), (long) desiredWeeksOnHand) + 2) / 3;
+            long shortage = quantity - inventory.getQuantityCurrent().longValue();
+            if (shortage > 0) {
+                if (shortage > Integer.MAX_VALUE) throw new ArithmeticException("Shopping list quantity exceeds supported range");
+                MedicationItem medication = itemModelMapper.createMedicationItem(inventory.getMedication(), null, null, null, null, null);
+                items.add(new ShoppingListExportItem(medication, (int) shortage));
             }
         }
-        return shoppingListExportItems;
+        items.sort(Comparator.comparing(ShoppingListExportItem::getMedicationId));
+        return items;
     }
 }

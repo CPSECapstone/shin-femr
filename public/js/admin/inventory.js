@@ -213,7 +213,7 @@ $(document).ready(function () {
         if (!$('#inventoryTable').length) return;
         if ($.fn.DataTable && $.fn.DataTable.isDataTable('#inventoryTable')) return;
         $('#inventoryTable').DataTable({
-            columnDefs: [{ orderable: false, targets: [4] }],
+            columnDefs: [{ orderable: false, targets: [7] }],
             language: dtLang || {}
         });
         $('#inventoryTable').on('draw.dt', function() {

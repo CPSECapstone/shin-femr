@@ -637,7 +637,13 @@ public class InventoryController extends Controller {
     public Result exportShoppingListGet(int tripId) {
 
         final Form<ShoppingListViewModelPost> manageViewModelForm = formFactory.form(ShoppingListViewModelPost.class);
-        ShoppingListViewModelPost viewModel = manageViewModelForm.bindFromRequest().get();
+        Form<ShoppingListViewModelPost> boundForm = manageViewModelForm.bindFromRequest();
+        if (boundForm.hasErrors() || boundForm.get().getWeeksOnHand() == null
+                || boundForm.get().getWeeksOnHand() < 0 || boundForm.get().getWeeksOnHand() > 100) {
+            flash("error", "Enter a whole number of weeks between 0 and 100.");
+            return redirect("/admin/inventory/" + tripId);
+        }
+        ShoppingListViewModelPost viewModel = boundForm.get();
 
         ServiceResponse<String> exportServiceResponse = inventoryService.exportShoppingListCSV(tripId, viewModel.getWeeksOnHand());
 
@@ -652,7 +658,8 @@ public class InventoryController extends Controller {
 
         }
 
-        return internalServerError();
+        flash("error", "Unable to export the shopping list. Please try again.");
+        return redirect("/admin/inventory/" + tripId);
     }
 
     /**

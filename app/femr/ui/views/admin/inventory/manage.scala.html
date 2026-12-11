@@ -151,7 +151,7 @@
                     @* Shopping list: form with a weeks input *@
                     @helper.form(action = InventoryController.exportShoppingListGet(viewModel.getMissionTripItem.getId), Symbol("class") -> "admin-form admin-form--inline", Symbol("style") -> "display: flex; flex-direction: row; align-items: center; gap: 0.5rem; margin: 0;") {
                         <label for="weeksOnHandInventory" id="inv_manage_weeks_label">Desired weeks</label>
-                        <input type="number" id="weeksOnHandInventory" name="weeksOnHand" value="1" min="0" max="100" step="1" />
+                        <input type="number" id="weeksOnHandInventory" name="weeksOnHand" value="1" min="0" max="100" step="1" required />
                         <button type="submit" class="admin-button admin-button--secondary" style="flex: 1;">
                             <span class="material-symbols-outlined" aria-hidden="true">shopping_cart</span>
                             <span id="inv_manage_export_shopping_btn">Export shopping list</span>
@@ -189,6 +189,7 @@
                 <li>Formulary changes apply to users on <strong>@viewModel.getMissionTripItem.getFriendlyTripTitle</strong>.</li>
                 <li id="inv_manage_guideline_update">Update current or initial quantities as inventory evolves.</li>
                 <li id="inv_manage_guideline_dispensing">Dispensing medications automatically decreases the current quantity.</li>
+                <li>Burn rate is the average units dispensed per week over the last 21 days. Medications with no dispensing in that period are omitted from the shopping list.</li>
             </ul>
 
             <div class="admin-table-wrap">
@@ -199,6 +200,7 @@
                             <th scope="col" class="inv-manage-th-medication">Medication</th>
                             <th scope="col" class="inv-manage-th-current-qty">Current quantity</th>
                             <th scope="col" class="inv-manage-th-initial-qty">Initial quantity</th>
+                            <th scope="col">Burn rate (units/week)</th>
                             <th scope="col" class="inv-manage-th-date-added">Date added</th>
                             <th scope="col" class="inv-manage-th-added-by">Added by</th>
                             <th scope="col" class="inv-manage-th-remove">Remove</th>
@@ -233,6 +235,7 @@
                                             </button>
                                         </div>
                                     </td>
+                                    <td>@if(medication.getBurnRatePerWeek != null) {@medication.getBurnRatePerWeek} else {Unavailable}</td>
                                     <td class="time">@medication.getTimeAdded</td>
                                     <td class="created">@medication.getCreatedBy</td>
                                     <td>

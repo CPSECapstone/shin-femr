@@ -11,6 +11,7 @@ import femr.common.models.CSVSubmitItem;
 import femr.data.IDataModelMapper;
 import femr.data.daos.core.*;
 import femr.data.models.core.IMedication;
+import femr.data.models.core.IPatientPrescription;
 import femr.data.models.core.IMedicationInventory;
 import org.joda.time.DateTime;
 import org.junit.Before;
@@ -58,6 +59,74 @@ public class InventoryServiceTest {
                 iPrescriptionRepository,
                 iCSVImportCacheRepository
         );
+    }
+
+    private IPatientPrescription dispensed(int medicationId, int amount, String name) {
+        IPatientPrescription prescription = mock(IPatientPrescription.class);
+        IMedication medication = mock(IMedication.class);
+        when(medication.getId()).thenReturn(medicationId);
+        when(medication.getName()).thenReturn(name);
+        when(prescription.getMedication()).thenReturn(medication);
+        when(prescription.getAmount()).thenReturn(amount);
+        return prescription;
+    }
+
+    @Test
+    public void shoppingListWithoutDispensingHasHeaderOnly() {
+        doReturn(Collections.emptyList()).when(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), any(DateTime.class), any(DateTime.class));
+        ServiceResponse<String> result = inventoryService.exportShoppingListCSV(7, 1);
+        assertFalse(result.hasErrors());
+        assertEquals("ID,Medication,Quantity\r\n", result.getResponseObject());
+    }
+
+    @Test
+    public void shoppingListUsesTwentyOneDayAverageAndEscapesCsv() {
+        IPatientPrescription prescription = dispensed(42, 300, "Drug, example");
+        doReturn(Collections.singletonList(prescription)).when(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), any(DateTime.class), any(DateTime.class));
+        IMedicationInventory inventory = mock(IMedicationInventory.class);
+        IMedication medication = prescription.getMedication();
+        when(inventory.getMedication()).thenReturn(medication);
+        when(inventory.getQuantityCurrent()).thenReturn(32);
+        when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(42, 7)).thenReturn(inventory);
+
+        ServiceResponse<String> result = inventoryService.exportShoppingListCSV(7, 1);
+        assertFalse(result.hasErrors());
+        assertTrue(result.getResponseObject().contains("\"Drug, example \""));
+        assertTrue(result.getResponseObject().contains(",68"));
+        org.mockito.ArgumentCaptor<DateTime> start = org.mockito.ArgumentCaptor.forClass(DateTime.class);
+        org.mockito.ArgumentCaptor<DateTime> end = org.mockito.ArgumentCaptor.forClass(DateTime.class);
+        verify(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), start.capture(), end.capture());
+        assertEquals(21L * 24 * 60 * 60 * 1000, end.getValue().getMillis() - start.getValue().getMillis());
+        verify(iBurnRateRepository, never()).retrieveAllBurnRatesByTripId(anyInt());
+    }
+
+    @Test
+    public void shoppingListRoundsUpAndSkipsDeletedInventory() {
+        IPatientPrescription prescription = dispensed(42, 1, "Drug");
+        doReturn(Collections.singletonList(prescription)).when(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), any(DateTime.class), any(DateTime.class));
+        IMedicationInventory inventory = mock(IMedicationInventory.class);
+        IMedication medication = prescription.getMedication();
+        when(inventory.getMedication()).thenReturn(medication);
+        when(inventory.getQuantityCurrent()).thenReturn(0);
+        when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(42, 7)).thenReturn(inventory);
+        assertEquals(Integer.valueOf(1), inventoryService.createShoppingList(7, 1).get(0).getQuantity());
+        assertTrue(inventoryService.createShoppingList(7, 0).isEmpty());
+        when(inventory.getIsDeleted()).thenReturn(DateTime.now());
+        assertTrue(inventoryService.createShoppingList(7, 1).isEmpty());
+    }
+
+    @Test
+    public void inventoryDisplaysWeeklyAverageAndMissingHistory() {
+        IPatientPrescription prescription = dispensed(42, 1, "Drug");
+        doReturn(Collections.singletonList(prescription)).when(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), any(DateTime.class), any(DateTime.class));
+        IMedicationInventory inventory = mock(IMedicationInventory.class);
+        IMedication medication = prescription.getMedication();
+        when(inventory.getMedication()).thenReturn(medication);
+        when(inventory.getCreatedBy()).thenReturn(null);
+        doReturn(Collections.singletonList(inventory)).when(medicationRepository).retrieveMedicationInventoriesByTripId(7, true);
+        assertEquals(Double.valueOf(0.33), inventoryService.retrieveMedicationInventorysByTripId(7).getResponseObject().get(0).getBurnRatePerWeek());
+        doReturn(Collections.emptyList()).when(iPrescriptionRepository).retrieveDispensedByTrip(eq(7), any(DateTime.class), any(DateTime.class));
+        assertNull(inventoryService.retrieveMedicationInventorysByTripId(7).getResponseObject().get(0).getBurnRatePerWeek());
     }
 
     @Test
