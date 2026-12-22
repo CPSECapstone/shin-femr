@@ -174,7 +174,7 @@
                         <label class="admin-button admin-button--secondary">
                             <span class="material-symbols-outlined" aria-hidden="true">upload</span>
                             <span id="inv_manage_import_csv_btn">Import CSV</span>
-                            <input type="file" name="filename" accept=".csv" hidden onchange="this.form.submit()" />
+                            <input type="file" name="filename" accept=".csv" hidden id="inventoryCsvFile" data-names-url="@InventoryController.recentImportNames(viewModel.getMissionTripItem.getId).url" />
                         </label>
                     </form>
                     <a class="admin-button admin-button--secondary" href="@InventoryController.importHistoryGet(viewModel.getMissionTripItem.getId)">
@@ -247,6 +247,14 @@
                 </table>
             </div>
 
+            <dialog id="inventoryUploadDialog" class="inventory-upload-dialog" aria-labelledby="uploadDialogTitle" aria-describedby="uploadDialogMessage">
+                <h2 id="uploadDialogTitle" class="admin-section__title">Upload this file again?</h2>
+                <p id="uploadDialogMessage"></p>
+                <form method="dialog" class="inventory-upload-dialog__actions">
+                    <button type="submit" value="cancel" class="admin-button admin-button--secondary" autofocus>Cancel</button>
+                    <button type="submit" value="upload" class="admin-button admin-button--primary" id="uploadDialogConfirm">Upload again</button>
+                </form>
+            </dialog>
             @if(viewModel.getImportPreview != null) {
                 <div class="inventory-import-preview" role="dialog" aria-modal="true" aria-labelledby="inventoryImportPreviewTitle">
                     <div class="inventory-import-preview__card">
@@ -265,6 +273,9 @@
                             </div>
                         }
                         <form id="inventoryImportPreviewForm" action="@InventoryController.submitCSV(viewModel.getMissionTripItem.getId).url" method="post">
+                            @for(medication <- viewModel.getMedications if medication.getIsDeleted == null) {
+                                <input type="hidden" data-inventory-name data-stock="@medication.getQuantityCurrent" value="@medication.getFullName">
+                            }
                         <input type="hidden" name="pendingImportToken" value="@viewModel.getPendingImportToken" />
                         <div class="admin-table-wrap">
                             <table class="admin-table inventory-import-preview__table">

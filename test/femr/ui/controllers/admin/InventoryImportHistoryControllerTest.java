@@ -158,7 +158,11 @@ public class InventoryImportHistoryControllerTest {
         when(inventory.submitCSV(eq(1), eq(user), any())).thenReturn(corrected);
         controller.submitCSV(1);
         controller.submitCSV(1); // Reusing a consumed token must not save or log twice.
-        verify(history, times(2)).record(eq(1), eq(user), eq("demo.csv"), any(), any());
+        org.mockito.ArgumentCaptor<ServiceResponse<String>> attempts =
+                org.mockito.ArgumentCaptor.forClass(ServiceResponse.class);
+        verify(history, times(2)).record(eq(1), eq(user), eq("demo.csv"), any(), attempts.capture());
+        assertEquals(((InventoryImportResponse) attempts.getAllValues().get(0)).getUploadId(),
+                ((InventoryImportResponse) attempts.getAllValues().get(1)).getUploadId());
         verify(history).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> !result.hasErrors()
                 && ((InventoryImportResponse) result).getUpdated() == 2));
         verify(inventory, times(2)).submitCSV(eq(1), eq(user), any());

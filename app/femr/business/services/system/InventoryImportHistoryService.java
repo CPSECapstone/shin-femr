@@ -10,6 +10,12 @@ import java.sql.*;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Map;
+import java.util.UUID;
 
 /** Persistence for import results, kept separate from the changing CSV parser. */
 public class InventoryImportHistoryService {
@@ -25,7 +31,7 @@ public class InventoryImportHistoryService {
         try (Connection connection = database.getConnection();
              PreparedStatement statement = connection.prepareStatement(
                      "INSERT INTO inventory_import_history (trip_id,user_id,uploaded_by,filename,uploaded_at,"
-                     + "successful,medications_added,medications_updated,error_details,added_details,updated_details) VALUES (?,?,?,?,?,?,?,?,?,?,?)")) {
+                     + "successful,medications_added,medications_updated,error_details,added_details,updated_details,upload_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")) {
             statement.setInt(1, tripId);
             statement.setInt(2, user.getId());
             statement.setString(3, limit(user.getFirstName() + " " + user.getLastName()));
@@ -41,44 +47,85 @@ public class InventoryImportHistoryService {
             statement.setString(9, details);
             statement.setString(10, counts == null ? null : counts.getAddedDetails());
             statement.setString(11, counts == null ? null : counts.getUpdatedDetails());
+            statement.setString(12, counts == null ? UUID.randomUUID().toString() : counts.getUploadId());
             statement.executeUpdate();
             trimHistory(connection, tripId);
         }
     }
 
     public List<InventoryImportHistoryItem> list(int tripId) throws SQLException {
-        List<InventoryImportHistoryItem> items = new ArrayList<>();
+        Map<String, List<InventoryImportHistoryItem>> files = new LinkedHashMap<>();
+        Map<String, String> latestIds = new LinkedHashMap<>();
+        Map<String, List<InventoryImportHistoryItem>> latestUploads = new LinkedHashMap<>();
         try (Connection connection = database.getConnection();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT uploaded_by,filename,uploaded_at,successful,medications_added,medications_updated,error_details,added_details,updated_details "
-                     + "FROM inventory_import_history WHERE trip_id=? ORDER BY id DESC LIMIT ?")) {
+                     "SELECT uploaded_by,filename,uploaded_at,successful,medications_added,medications_updated,error_details,added_details,updated_details,upload_id,id,completed_at "
+                     + "FROM inventory_import_history WHERE trip_id=? ORDER BY id DESC")) {
             statement.setInt(1, tripId);
-            statement.setInt(2, HISTORY_LIMIT);
             try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) items.add(new InventoryImportHistoryItem(
+                while (rows.next()) {
+                    String key = rows.getString(10);
+                    if (key == null) key = "legacy-" + rows.getLong(11);
+                    InventoryImportHistoryItem attempt = new InventoryImportHistoryItem(
                         rows.getString(1), rows.getString(2), rows.getTimestamp(3), rows.getBoolean(4),
-                        (Integer) rows.getObject(5), (Integer) rows.getObject(6), rows.getString(7), rows.getString(8), rows.getString(9)));
+                        (Integer) rows.getObject(5), (Integer) rows.getObject(6), rows.getString(7), rows.getString(8), rows.getString(9),
+                        rows.getTimestamp("completed_at"));
+                    String name = attempt.getFilename().toLowerCase(Locale.ROOT);
+                    files.computeIfAbsent(name, k -> new ArrayList<>()).add(attempt);
+                    // Uploads can overlap. Keep submission order separate from the latest upload's totals.
+                    latestIds.putIfAbsent(name, key);
+                    if (key.equals(latestIds.get(name))) {
+                        latestUploads.computeIfAbsent(name, k -> new ArrayList<>()).add(attempt);
+                    }
+                }
             }
+        }
+        List<InventoryImportHistoryItem> items = new ArrayList<>();
+        for (String name : files.keySet()) {
+            java.util.Collections.reverse(files.get(name));
+            java.util.Collections.reverse(latestUploads.get(name));
+            items.add(InventoryImportHistoryItem.summarize(latestUploads.get(name), files.get(name)));
+            if (items.size() == HISTORY_LIMIT) break;
         }
         return items;
     }
 
-    private void trimHistory(Connection connection, int tripId) throws SQLException {
-        Long cutoff = null;
-        try (PreparedStatement query = connection.prepareStatement(
-                "SELECT id FROM inventory_import_history WHERE trip_id=? ORDER BY id DESC LIMIT 1 OFFSET ?")) {
+    public List<String> recentNames(int tripId) throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (Connection connection = database.getConnection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT DISTINCT filename FROM inventory_import_history WHERE trip_id=?")) {
             query.setInt(1, tripId);
-            query.setInt(2, HISTORY_LIMIT);
             try (ResultSet rows = query.executeQuery()) {
-                if (rows.next()) cutoff = rows.getLong(1);
+                while (rows.next()) names.add(rows.getString(1));
             }
         }
-        if (cutoff != null) {
+        return names;
+    }
+
+    private void trimHistory(Connection connection, int tripId) throws SQLException {
+        List<Long> expired = new ArrayList<>();
+        Set<String> retained = new HashSet<>();
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT id,filename FROM inventory_import_history WHERE trip_id=? ORDER BY id DESC")) {
+            query.setInt(1, tripId);
+            try (ResultSet rows = query.executeQuery()) {
+                while (rows.next()) {
+                    String name = rows.getString(2).toLowerCase(Locale.ROOT);
+                    if (retained.size() < HISTORY_LIMIT) retained.add(name);
+                    else if (!retained.contains(name)) expired.add(rows.getLong(1));
+                }
+            }
+        }
+        if (!expired.isEmpty()) {
             try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM inventory_import_history WHERE trip_id=? AND id<=?")) {
+                    "DELETE FROM inventory_import_history WHERE trip_id=? AND id=?")) {
                 delete.setInt(1, tripId);
-                delete.setLong(2, cutoff);
-                delete.executeUpdate();
+                for (Long id : expired) {
+                    delete.setLong(2, id);
+                    delete.addBatch();
+                }
+                delete.executeBatch();
             }
         }
     }

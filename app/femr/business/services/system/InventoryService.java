@@ -393,12 +393,14 @@ public class InventoryService implements IInventoryService {
         return (medication != null && !medication.isEmpty());
     }
 
-    private boolean isQuantityValid(String quantity) {
+    private String quantityError(String quantity) {
+        if (quantity == null || quantity.trim().isEmpty()) return "Quantity is required.";
         try {
             Integer.parseInt(quantity);
-            return true;
+            return null;
         } catch (NumberFormatException ex) {
-            return false;
+            return quantity.matches("[+]?[0-9]+")
+                    ? "Quantity cannot exceed 2,147,483,647." : "Invalid quantity";
         }
     }
 
@@ -430,11 +432,7 @@ public class InventoryService implements IInventoryService {
 
                 // Create the quantity cell item
                 String quantityValue = record.get("Quantity");
-                String quantityCellError = null;
-                if (!isQuantityValid(quantityValue)) {
-                    quantityCellError = quantityValue == null || quantityValue.trim().isEmpty()
-                            ? "Quantity is required." : "Invalid quantity";
-                }
+                String quantityCellError = quantityError(quantityValue);
                 CSVImportCellItem quantityCellItem = itemModelMapper.createCSVImportCellItem(quantityValue, quantityCellError);
 
                 // Create the row item
@@ -539,13 +537,7 @@ public class InventoryService implements IInventoryService {
                 // Update the quantity if the value is not null
                 String quantityValueEdit = csvSubmitEditItem.getQuantity();
                 if (quantityValueEdit != null) {
-                    String quantityCellError = null;
-                    if (!isQuantityValid(quantityValueEdit)) {
-                        quantityCellError = quantityValueEdit.trim().isEmpty()
-                                ? "Quantity is required." : "Invalid quantity";
-                    }
                     quantityCellItem.setValue(quantityValueEdit);
-                    quantityCellItem.setCellError(quantityCellError);
                 }
             }
 
@@ -553,6 +545,20 @@ public class InventoryService implements IInventoryService {
             String finalName = medicationCellItem.getValue();
             medicationCellItem.setCellError(!isMedicationValid(finalName) ? "Invalid medication"
                     : nameCounts.getOrDefault(finalName, 0) > 1 ? DUPLICATE_MEDICATION_ERROR : null);
+            // A name edit alone can change whether a negative adjustment is allowed.
+            String value = quantityCellItem.getValue();
+            String error = quantityError(value);
+            IMedicationInventory entry = iMedicationInventoryByFullname.get(finalName);
+            int quantityBefore = entry == null ? 0 : entry.getQuantityCurrent();
+            int quantity = error == null ? Integer.parseInt(value) : 0;
+            if (quantity < 0 && isMedicationValid(finalName)) {
+                if (entry == null) {
+                    error = "This medication does not exist in the inventory. Please enter a non-negative quantity.";
+                } else if ((long) quantityBefore + quantity < 0) {
+                    error = "Quantity cannot reduce inventory below zero. Current inventory: " + quantityBefore;
+                }
+            }
+            quantityCellItem.setCellError(error);
             // Validate there are no issues with the medication and quantity values before proceeding
             if (medicationCellItem.getCellError() != null || quantityCellItem.getCellError() != null) {
                 rowItem.setRowSubmitError(null);
@@ -561,12 +567,9 @@ public class InventoryService implements IInventoryService {
             }
 
             String medication = medicationCellItem.getValue();
-            int quantity = Integer.parseInt(quantityCellItem.getValue());
 
             // TODO: Currently, if the medication name isn't an exact match, create a new entry. May want to update this later
-            IMedicationInventory entry = iMedicationInventoryByFullname.get(medication);
             boolean entryExists = (entry != null);
-            int quantityBefore = entryExists ? entry.getQuantityCurrent() : 0;
             int medicationId = entryExists
                     ? entry.getMedication().getId()
                     : medicationRepository.createNewMedication(medication).getId();

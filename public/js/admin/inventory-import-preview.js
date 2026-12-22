@@ -1,8 +1,55 @@
 (function () {
+    function confirmUpload(name, unavailable) {
+        var prefix = unavailable ? 'Could not check whether ' : '';
+        var suffix = unavailable ? ' was already uploaded for this trip.'
+                : ' has already been uploaded for this trip. Submitting the same quantities again will apply them a second time.';
+        var dialog = document.getElementById('inventoryUploadDialog');
+        if (!dialog || !dialog.showModal) return window.confirm(prefix + name + suffix + ' Continue?');
+        document.getElementById('uploadDialogTitle').textContent = unavailable
+                ? 'Upload without checking?' : 'Upload this file again?';
+        var filename = document.createElement('strong');
+        filename.textContent = name;
+        document.getElementById('uploadDialogMessage').replaceChildren(prefix, filename, suffix);
+        document.getElementById('uploadDialogConfirm').textContent = unavailable ? 'Continue' : 'Upload again';
+        // Escape retains the previous return value unless it is reset before opening.
+        dialog.returnValue = 'cancel';
+        return new Promise(function (resolve) {
+            dialog.addEventListener('close', function () {
+                resolve(dialog.returnValue === 'upload');
+            }, { once: true });
+            dialog.showModal();
+        });
+    }
+
     function initializeInventoryImportPreview() {
+        var file = document.getElementById('inventoryCsvFile');
+        if (file) file.addEventListener('change', async function () {
+            if (!file.files.length) return;
+            var name = file.files[0].name;
+            var duplicate = false;
+            var unavailable = false;
+            file.disabled = true;
+            try {
+                var response = await fetch(file.dataset.namesUrl, { cache: 'no-store' });
+                if (!response.ok) throw new Error('History unavailable');
+                var names = await response.json();
+                duplicate = names.some(function (previous) { return previous.toLowerCase() === name.toLowerCase(); });
+            } catch (error) {
+                unavailable = true;
+            } finally {
+                file.disabled = false;
+            }
+            if ((duplicate || unavailable) && !(await confirmUpload(name, unavailable))) {
+                file.value = '';
+                return;
+            }
+            file.form.submit();
+        });
         var form = document.getElementById('inventoryImportPreviewForm');
         if (!form) return;
         var originalRows = Array.from(form.querySelectorAll('[data-preview-row]'));
+        var inventory = new Map(Array.from(form.querySelectorAll('[data-inventory-name]'),
+                function (field) { return [field.value.trim(), Number(field.dataset.stock)]; }));
         var rowStates = new Map();
 
         function updateField(input, valid, message) {
@@ -25,12 +72,21 @@
         function validateRow(row, duplicate) {
             var medication = row.querySelector('.preview-medication');
             var quantity = row.querySelector('.preview-quantity');
-            // Match the server's signed Java integer range; negative values remain allowed.
             var quantityValid = validQuantity(quantity.value);
+            var stock = inventory.get(medication.value);
+            var subtracting = quantityValid && Number(quantity.value) < 0 && medication.value.length > 0;
+            var negativeNew = subtracting && stock === undefined;
+            var belowZero = subtracting && stock !== undefined && stock + Number(quantity.value) < 0;
+            quantityValid = quantityValid && !negativeNew && !belowZero;
             var medicationValid = medication.value.length > 0 && !duplicate;
             updateField(medication, medicationValid, duplicate ? duplicateMessage : 'Medication name is required.');
-            updateField(quantity, quantityValid, quantity.value.trim().length === 0
-                    ? 'Quantity is required.' : 'Please enter a valid whole number');
+            updateField(quantity, quantityValid, negativeNew
+                    ? 'This medication does not exist in the inventory. Please enter a non-negative quantity.'
+                    : belowZero ? 'Quantity cannot reduce inventory below zero. Current inventory: ' + stock
+                    : quantity.value.trim().length === 0
+                    ? 'Quantity is required.'
+                    : /^\+?[0-9]+$/.test(quantity.value) && Number(quantity.value) > 2147483647
+                    ? 'Quantity cannot exceed 2,147,483,647.' : 'Please enter a valid whole number');
             row.querySelector('.preview-combine').style.display = duplicate ? 'inline-block' : 'none';
             // A save failure cannot be cleared by checking the field values in the browser.
             var saveError = row.querySelector('[data-preview-submit-error]');

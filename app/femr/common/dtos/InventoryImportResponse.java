@@ -2,6 +2,10 @@ package femr.common.dtos;
 
 /** Structured counts alongside the existing user-facing import summary. */
 public class InventoryImportResponse extends ServiceResponse<String> {
+    private final String uploadId;
+    public InventoryImportResponse() { this(java.util.UUID.randomUUID().toString()); }
+    public InventoryImportResponse(String uploadId) { this.uploadId = uploadId; }
+    public String getUploadId() { return uploadId; }
     private String addedDetails, updatedDetails;
     public String getAddedDetails() { return addedDetails; }
     public String getUpdatedDetails() { return updatedDetails; }

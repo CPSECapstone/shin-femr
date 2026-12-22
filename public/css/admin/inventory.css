@@ -116,6 +116,41 @@
 
 }
 
+.inventory-upload-dialog {
+    box-sizing: border-box;
+    width: min(580px, calc(100% - 32px));
+    margin: auto;
+    padding: clamp(20px, 5vw, 36px);
+    border: 0;
+    border-radius: 18px;
+    background: #fff;
+    color: #182235;
+    box-shadow: 0 16px 48px rgba(15, 23, 42, .2);
+    text-align: left;
+}
+.inventory-upload-dialog::backdrop { background: rgba(15, 23, 42, .36); }
+.inventory-upload-dialog .admin-section__title {
+    font-size: clamp(24px, 5vw, 30px);
+    line-height: 1.2;
+}
+.inventory-upload-dialog p {
+    margin: 18px 0 28px;
+    font-size: clamp(16px, 3vw, 18px);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.inventory-upload-dialog__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
+    margin: 0;
+}
+.inventory-upload-dialog__actions .admin-button {
+    font-size: 17px;
+    padding: 14px 24px;
+}
+
 .inventory-import-preview {
     position: fixed;
     inset: 0;
@@ -202,11 +237,23 @@
 .inventory-import-history__toggle:hover { color: #173b91; }
 .inventory-import-history__button { border: 0; padding: 0; background: transparent; font: inherit; }
 .inventory-import-history__columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 12px; }
+.inventory-import-history__upload {
+    border: 3px solid rgba(39, 55, 76, .45);
+    border-radius: 12px;
+    overflow: hidden;
+}
+.inventory-import-history__attempt { padding: 16px 8px 8px; }
+.inventory-import-history__attempt + .inventory-import-history__attempt { border-top: 1px solid rgba(0,0,0,.25); }
+.inventory-import-history__time { margin: 0 12px 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.inventory-import-history__attempt > strong { display: block; margin: 0 12px 4px; }
 .inventory-import-history__columns section { min-width: 0; overflow-wrap: anywhere; }
 .inventory-import-history__columns h3 { font-size: 18px; font-weight: bold; margin: 0 0 12px; }
 @media (max-width: 700px) { .inventory-import-history__columns { grid-template-columns: 1fr; } }
+.admin-table div.inventory-import-history__success,
 .admin-table .inventory-import-history__success > td { background-color: #e5f6e9; }
+.admin-table div.inventory-import-history__partial,
 .admin-table .inventory-import-history__partial > td { background-color: #fff4cc; }
+.admin-table div.inventory-import-history__failed,
 .admin-table .inventory-import-history__failed > td { background-color: #fde8e8; }
 
 #inventoryTable th{

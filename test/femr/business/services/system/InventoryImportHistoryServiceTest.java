@@ -40,6 +40,12 @@ public class InventoryImportHistoryServiceTest {
                 if (!sql.trim().isEmpty()) statement.execute(sql.trim());
             }
         }
+        String grouping = new String(Files.readAllBytes(Paths.get("conf/evolutions/default/132.sql")), StandardCharsets.UTF_8);
+        try (Statement statement = keepAlive.createStatement()) {
+            for (String sql : grouping.split("# --- !Downs")[0].replace("# --- !Ups", "").split(";")) {
+                if (!sql.trim().isEmpty()) statement.execute(sql.trim());
+            }
+        }
         when(database.getConnection()).thenAnswer(call -> DriverManager.getConnection(url));
         history = new InventoryImportHistoryService(database);
         user = mock(CurrentUser.class);
@@ -114,6 +120,58 @@ public class InventoryImportHistoryServiceTest {
         }
         assertNull(history.list(1).get(0).getErrorDetails());
     }
+    @Test public void filenameCountsAllAttemptsUntilEviction() throws Exception {
+        InventoryImportResponse first = new InventoryImportResponse();
+        first.complete(0, 3);
+        first.addError("5", "Row 5 failed: Quantity was missing.");
+        history.record(1, user, "correct5.csv", uploadedAt, first);
+        InventoryImportResponse retry = new InventoryImportResponse(first.getUploadId());
+        retry.complete(1, 1);
+        retry.setMedicationDetails("New", "Existing");
+        history.record(1, user, "correct5.csv", uploadedAt, retry);
+        try (PreparedStatement times = keepAlive.prepareStatement(
+                "UPDATE inventory_import_history SET completed_at = CASE WHEN successful THEN ? ELSE ? END")) {
+            times.setTimestamp(1, Timestamp.from(uploadedAt.plusSeconds(45)));
+            times.setTimestamp(2, Timestamp.from(uploadedAt.plusSeconds(12)));
+            times.executeUpdate();
+        }
+        assertEquals(1, history.list(1).size());
+        InventoryImportHistoryItem item = history.list(1).get(0);
+        assertEquals("Successful", item.getOutcome());
+        assertEquals(Integer.valueOf(4), item.getUpdated());
+        assertEquals(Integer.valueOf(1), item.getAdded());
+        assertEquals("Partially successful", item.getAttempts().get(0).getOutcome());
+        assertEquals("2026-11-12 12:30:12 UTC", item.getAttempts().get(0).getCompletedAt());
+        assertEquals("2026-11-12 12:30:45 UTC", item.getAttempts().get(1).getCompletedAt());
+        assertTrue(item.getAttempts().get(0).getErrorDetails().contains("Row 5"));
+        assertEquals("New", item.getAttempts().get(1).getAddedDetails());
+        assertEquals("Existing", item.getAttempts().get(1).getUpdatedDetails());
+        assertTrue(history.recentNames(1).contains("correct5.csv"));
+        assertTrue(history.recentNames(2).isEmpty());
+        assertEquals(2, item.getAttempts().size());
+        InventoryImportResponse repeat = new InventoryImportResponse();
+        repeat.complete(0, 0);
+        repeat.addError("row", "Quantity was missing.");
+        history.record(1, user, "CORRECT5.csv", uploadedAt.plusSeconds(60), repeat);
+        history.record(2, user, "correct5.csv", uploadedAt, repeat);
+        assertEquals(1, history.list(2).get(0).getAttempts().size());
+        assertEquals(1, history.list(1).size());
+        item = history.list(1).get(0);
+        assertEquals(3, item.getAttempts().size());
+        assertEquals("Failed", item.getOutcome());
+        assertEquals(Integer.valueOf(0), item.getAdded());
+        assertEquals("Partially successful", item.getAttempts().get(0).getOutcome());
+        assertEquals("Successful", item.getAttempts().get(1).getOutcome());
+        assertEquals("Failed", item.getAttempts().get(2).getOutcome());
+        for (int i = 0; i < 24; i++) history.record(1, user, "other" + i + ".csv", uploadedAt, new InventoryImportResponse());
+        assertEquals(3, history.list(1).get(24).getAttempts().size());
+        history.record(1, user, "next.csv", uploadedAt, new InventoryImportResponse());
+        assertEquals(25, history.list(1).size());
+        assertFalse(history.recentNames(1).stream().anyMatch(name -> name.equalsIgnoreCase("correct5.csv")));
+        history.record(1, user, "correct5.csv", uploadedAt, new InventoryImportResponse());
+        assertEquals(1, history.list(1).get(0).getAttempts().size());
+    }
+
     @Test public void keepsOnlyLatest25PerTripInDatabase() throws Exception {
         ServiceResponse<String> result = new ServiceResponse<>();
         result.addError("import", "failed");

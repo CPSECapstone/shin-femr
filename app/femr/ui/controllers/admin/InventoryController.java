@@ -453,6 +453,18 @@ public class InventoryController extends Controller {
         }
     }
 
+    public Result recentImportNames(int tripId) {
+        ServiceResponse<MissionTripItem> trip = missionTripService.retrieveAllTripInformationByTripId(tripId);
+        if (trip.hasErrors() || trip.getResponseObject() == null) return notFound();
+        try {
+            return ok(play.libs.Json.toJson(importHistoryService.recentNames(tripId)))
+                    .withHeader("Cache-Control", "no-store");
+        } catch (java.sql.SQLException ex) {
+            Logger.error("Could not check CSV filenames", ex);
+            return status(503);
+        }
+    }
+
     public Result importCSV(int tripId) { return parseCSV(tripId); }
 
     /** Parses an uploaded CSV and renders it for review without applying changes. */
@@ -523,10 +535,15 @@ public class InventoryController extends Controller {
     protected static class PendingPreview {
         final int userId, tripId;
         final String filename;
+        final String uploadId;
         final Instant uploadedAt;
         final CSVImportItem rows;
         final long expiresAt = System.currentTimeMillis() + 30 * 60 * 1000;
         PendingPreview(int userId, int tripId, String filename, Instant uploadedAt, CSVImportItem rows) {
+            this(userId, tripId, filename, uploadedAt, rows, UUID.randomUUID().toString());
+        }
+        PendingPreview(int userId, int tripId, String filename, Instant uploadedAt, CSVImportItem rows, String uploadId) {
+            this.uploadId = uploadId;
             this.userId = userId; this.tripId = tripId; this.filename = filename;
             this.uploadedAt = uploadedAt; this.rows = rows;
         }
@@ -579,7 +596,7 @@ public class InventoryController extends Controller {
                 } finally { importCache.setCache(new ArrayList<>()); }
             }
             CSVImportItem remaining = response.getResponseObject();
-            InventoryImportResponse result = new InventoryImportResponse();
+            InventoryImportResponse result = new InventoryImportResponse(pending.uploadId);
             if (remaining != null) {
                 result.complete(remaining.getMedicationsAdded(), remaining.getMedicationsUpdated());
                 result.setMedicationDetails(remaining.getAddedDetails(), remaining.getUpdatedDetails());
@@ -611,7 +628,13 @@ public class InventoryController extends Controller {
                         String quantityValue = row.getQuantityCellItem().getValue();
                         result.addError("row-" + errorIndex++, prefix
                                 + (quantityValue == null || quantityValue.trim().isEmpty()
-                                ? "Quantity was missing." : "Quantity was not a valid whole number."));
+                                ? "Quantity was missing."
+                                : quantityError.startsWith("This medication does not exist in the inventory.")
+                                ? "Quantity was negative for a medication that was not in the inventory."
+                                : quantityError.startsWith("Quantity cannot reduce inventory below zero.")
+                                ? "The adjustment would have reduced inventory below zero."
+                                : quantityError.equals("Quantity cannot exceed 2,147,483,647.")
+                                ? "Quantity exceeded 2,147,483,647." : "Quantity was not a valid whole number."));
                     }
                     if (row.getRowSubmitError() != null) result.addError("row-" + errorIndex++, prefix
                             + "Medication could not be saved to the inventory.");
@@ -625,12 +648,12 @@ public class InventoryController extends Controller {
             }
             if (remaining != null && !remaining.getCSVImportRowItems().isEmpty()) {
                 return renderPreview(tripId, currentUser, new PendingPreview(currentUser.getId(), tripId,
-                        pending.filename, pending.uploadedAt, remaining));
+                        pending.filename, pending.uploadedAt, remaining, pending.uploadId));
             }
             flash("error", String.join(" ", result.getErrors().values()));
         } catch (Exception ex) {
             Logger.error("CSV submission failed", ex);
-            ServiceResponse<String> failure = new ServiceResponse<>();
+            InventoryImportResponse failure = new InventoryImportResponse(pending.uploadId);
             failure.addError("import", "The import could not be completed. Check the inventory before retrying.");
             recordImport(tripId, currentUser, pending.filename, pending.uploadedAt, failure);
             flash("error", failure.getErrors().get("import"));
