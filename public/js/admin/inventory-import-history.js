@@ -16,6 +16,7 @@
     var cancel = document.getElementById('undo-cancel');
     var closeButton = document.getElementById('undo-close');
     function describe() {
+        error.textContent = '';
         var choice = select.selectedOptions[0];
         form.elements.latest.value = choice.dataset.latest || '';
         document.getElementById('undo-description').textContent = choice.value ? choice.textContent : '';
@@ -45,7 +46,6 @@
                 select.prepend(new Option('Choose a medication', '', true, true));
                 select.value = '';
             }
-            error.textContent = '';
             describe();
             dialog.showModal();
         });
@@ -68,9 +68,14 @@
                 location.reload();
                 return;
             }
-            error.textContent = response.status === 409
-                ? 'Inventory or history has changed. Refresh and check the stock before trying again.'
-                : 'Undo was unavailable. Refresh and check the inventory.';
+            if (response.status === 409) {
+                var conflict = await response.json().catch(function () { return null; });
+                var reason = conflict && typeof conflict.reason === 'string' && conflict.reason.trim();
+                error.textContent = 'Undo blocked. ' + (reason ||
+                    'Inventory or history has changed. Refresh and check the stock before trying again.');
+            } else {
+                error.textContent = 'Undo was unavailable. Refresh and check the inventory.';
+            }
         } catch (failure) {
             error.textContent = 'Could not confirm the result. Refresh and check the inventory.';
         } finally {

@@ -448,8 +448,8 @@ public class InventoryController extends Controller {
             long latest = Long.parseLong(form.get("latest"));
             int inventory = Integer.parseInt(form.get("inventory"));
             if (attempt <= 0 || latest < attempt || inventory <= 0) return badRequest();
-            return importHistoryService.undo(tripId, attempt, inventory, latest, user.getId())
-                    ? noContent() : status(409);
+            java.util.Optional<String> blocked = importHistoryService.undo(tripId, attempt, inventory, latest, user.getId());
+            return blocked.isPresent() ? status(409, play.libs.Json.newObject().put("reason", blocked.get())) : noContent();
         } catch (NumberFormatException invalid) {
             return badRequest();
         } catch (java.sql.SQLException error) {

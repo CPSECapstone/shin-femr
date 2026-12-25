@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('public/js/admin/inventory-import-history.js', 'utf8');
 
-function setup(status, restoredState) {
+function setup(status, restoredState, reason) {
     function element() {
         return { addEventListener(key, callback) { this[key] = callback; } };
     }
@@ -39,11 +39,11 @@ function setup(status, restoredState) {
             return Object.entries(source.elements).map(([key, input]) => [key, input.value]);
         },
         URLSearchParams,
-        fetch: async (url, options) => { requests.push(options); return { status }; }
+        fetch: async (url, options) => { requests.push(options); return { status, json: async () => ({ reason }) }; }
     };
     vm.runInNewContext(source, context);
     if (!restoredState) button.click();
-    return { nodes, requests, dialog, context, panel, submit: () => form.submit({ preventDefault() {} }) };
+    return { nodes, requests, dialog, context, panel, select, submit: () => form.submit({ preventDefault() {} }) };
 }
 
 test('undo reopens the matching details and returns to the attempt after reload', async () => {
@@ -79,6 +79,17 @@ test('confirm sends the selected stock ID and attempt range just once', async ()
     assert.equal(page.requests.length, 1);
     assert.deepEqual(Object.fromEntries(page.requests[0].body), { inventory: '5', attempt: '14', latest: '19' });
     assert.equal(page.context.location.reloaded, true);
+});
+
+test('quantity conflicts explain the mismatch until another medication is selected', async () => {
+    const reason = 'The latest import left 30 in stock. The current quantity is 25.';
+    const page = setup(409, null, reason);
+    await page.submit();
+    assert.equal(page.nodes['undo-error'].textContent, 'Undo blocked. ' + reason);
+    assert.equal(page.dialog.open, true);
+    assert.equal(page.select.disabled, false);
+    page.select.change();
+    assert.equal(page.nodes['undo-error'].textContent, '');
 });
 
 test('stale history shows a conflict without claiming success', async () => {
