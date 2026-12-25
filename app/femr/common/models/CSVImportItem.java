@@ -3,6 +3,8 @@ package femr.common.models;
 import java.util.ArrayList;
 
 public class CSVImportItem {
+    private final ArrayList<InventoryImportChange> changes = new ArrayList<>();
+    public ArrayList<InventoryImportChange> getChanges() { return changes; }
     private String addedDetails, updatedDetails;
     public String getAddedDetails() { return addedDetails; }
     public String getUpdatedDetails() { return updatedDetails; }

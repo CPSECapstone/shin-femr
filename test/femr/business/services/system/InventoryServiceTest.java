@@ -124,6 +124,14 @@ public class InventoryServiceTest {
     }
 
     @Test
+    public void testQuantityUpperBound() throws Exception {
+        CSVImportItem result = parseCSVContent("Medication,Quantity\nA,2147483647\nB,2147483648\n");
+        assertNull(result.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        assertEquals("Quantity cannot exceed 2,147,483,647.",
+                result.getCSVImportRowItems().get(1).getQuantityCellItem().getCellError());
+    }
+
+    @Test
     public void testParseCSVInvalidQuantity() throws Exception {
         CSVImportItem result = parseCSVContent("Medication,Quantity\nAspirin,abc\n");
 
@@ -211,9 +219,41 @@ public class InventoryServiceTest {
     }
 
     @Test
+    public void subtractionCanReachZeroButCannotExceedStock() {
+        IMedicationInventory existing = createInventory(createMedication(1, "Aspirin"), 5, DateTime.now());
+        stubExistingInventory(existing);
+        when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(existing);
+        stubSaveReturnsArgument();
+        stubCache(createRow(1L, "Aspirin", "-6"));
+        CSVImportItem result = submitCSV(new CSVSubmitItem());
+        assertEquals("Quantity cannot reduce inventory below zero. Current inventory: 5",
+                result.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        verify(medicationRepository, never()).saveMedicationInventory(any());
+        stubCache(createRow(1L, "Aspirin", "-5"));
+        assertEquals(1, submitCSV(new CSVSubmitItem()).getMedicationsUpdated());
+        verify(existing).setQuantityCurrent(0);
+    }
+
+    @Test
+    public void negativeAdjustmentOnlySavesExistingMedication() {
+        IMedicationInventory existing = createInventory(createMedication(1, "Aspirin"), 5, DateTime.now());
+        stubExistingInventory(existing);
+        when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(existing);
+        stubSaveReturnsArgument();
+        stubCache(createRow(1L, "New", "-2"), createRow(2L, "Aspirin", "-2"));
+        CSVImportItem result = submitCSV(new CSVSubmitItem());
+        assertEquals(1, result.getCSVImportRowItems().size());
+        assertEquals("This medication does not exist in the inventory. Please enter a non-negative quantity.",
+                result.getCSVImportRowItems().get(0).getQuantityCellItem().getCellError());
+        verify(medicationRepository, never()).createNewMedication(anyString());
+        verify(existing).setQuantityCurrent(3);
+    }
+
+    @Test
     public void testSubmitCSVUpdatesExistingMedication() {
         DateTime originalTimeAdded = new DateTime(2020, 1, 1, 0, 0);
         IMedicationInventory aspirinInventory = createInventory(createMedication(1, "Aspirin"), 5, originalTimeAdded);
+        when(aspirinInventory.getId()).thenReturn(101);
         stubExistingInventory(aspirinInventory);
         when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(aspirinInventory);
         stubSaveReturnsArgument();
@@ -224,6 +264,10 @@ public class InventoryServiceTest {
         assertEquals(0, result.getMedicationsAdded());
         assertEquals(1, result.getMedicationsUpdated());
         assertEquals("Aspirin — quantity added: 25 (before: 5, after: 30)", result.getUpdatedDetails());
+        assertEquals(101, result.getChanges().get(0).inventoryId);
+        assertEquals(Integer.valueOf(5), result.getChanges().get(0).before);
+        assertEquals(30, result.getChanges().get(0).after);
+        assertEquals(originalTimeAdded.getMillis(), result.getChanges().get(0).previousTime.getTime());
         assertEquals("", result.getAddedDetails());
         assertEquals(1, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());

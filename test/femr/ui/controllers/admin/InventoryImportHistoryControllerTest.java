@@ -158,7 +158,11 @@ public class InventoryImportHistoryControllerTest {
         when(inventory.submitCSV(eq(1), eq(user), any())).thenReturn(corrected);
         controller.submitCSV(1);
         controller.submitCSV(1); // Reusing a consumed token must not save or log twice.
-        verify(history, times(2)).record(eq(1), eq(user), eq("demo.csv"), any(), any());
+        org.mockito.ArgumentCaptor<ServiceResponse<String>> attempts =
+                org.mockito.ArgumentCaptor.forClass(ServiceResponse.class);
+        verify(history, times(2)).record(eq(1), eq(user), eq("demo.csv"), any(), attempts.capture());
+        assertEquals(((InventoryImportResponse) attempts.getAllValues().get(0)).getUploadId(),
+                ((InventoryImportResponse) attempts.getAllValues().get(1)).getUploadId());
         verify(history).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> !result.hasErrors()
                 && ((InventoryImportResponse) result).getUpdated() == 2));
         verify(inventory, times(2)).submitCSV(eq(1), eq(user), any());
@@ -178,16 +182,27 @@ public class InventoryImportHistoryControllerTest {
                 && ((InventoryImportResponse) result).getAdded() == 3));
     }
     @Test public void partialSubmissionRecordsSpecificRowReasons() throws Exception {
+        assertSubmissionRecordsNamedFailures(2);
+    }
+
+    @Test public void fullyFailedSubmissionRecordsSpecificRowReasons() throws Exception {
+        assertSubmissionRecordsNamedFailures(0);
+    }
+
+    private void assertSubmissionRecordsNamedFailures(int added) throws Exception {
         token(preview("Demo"));
         ServiceResponse<CSVImportItem> partial = success();
+        partial.getResponseObject().setMedicationCounts(added, 0);
         CSVImportRowItem row = new CSVImportRowItem();
         row.setRecordNumber(4L);
+        row.getMedicationCellItem().setValue("Demo Duplicate");
         row.getMedicationCellItem().setCellError("Duplicate medication names detected.");
         row.getQuantityCellItem().setCellError("Invalid quantity");
         row.getQuantityCellItem().setValue("ten");
         partial.getResponseObject().getCSVImportRowItems().add(row);
         CSVImportRowItem failedSave = new CSVImportRowItem();
         failedSave.setRecordNumber(5L);
+        failedSave.getMedicationCellItem().setValue("Save Failure");
         failedSave.setRowSubmitError("internal database error");
         partial.getResponseObject().getCSVImportRowItems().add(failedSave);
         CSVImportRowItem missingName = new CSVImportRowItem();
@@ -196,13 +211,19 @@ public class InventoryImportHistoryControllerTest {
         missingName.getQuantityCellItem().setValue("");
         missingName.getQuantityCellItem().setCellError("Quantity is required.");
         partial.getResponseObject().getCSVImportRowItems().add(missingName);
+        CSVImportRowItem duplicate = new CSVImportRowItem();
+        duplicate.setRecordNumber(9L);
+        duplicate.getMedicationCellItem().setValue("Demo Duplicate");
+        duplicate.getMedicationCellItem().setCellError("Duplicate medication names detected.");
+        partial.getResponseObject().getCSVImportRowItems().add(duplicate);
         when(inventory.submitCSV(eq(1), eq(user), any())).thenReturn(partial);
         controller.submitCSV(1);
         verify(history).record(eq(1), eq(user), eq("demo.csv"), any(), argThat(result -> {
             String details = String.join("\n", result.getErrors().values());
-            return details.contains("Row 4 failed: Duplicate medication names were detected.")
-                    && details.contains("Row 4 failed: Quantity was not a valid whole number.")
-                    && details.contains("Row 5 failed: Medication could not be saved to the inventory.")
+            return details.contains("Row 4 failed: Medication \"Demo Duplicate\". Duplicate medication names were detected in rows 4, 9.")
+                    && details.contains("Row 9 failed: Medication \"Demo Duplicate\". Duplicate medication names were detected in rows 4, 9.")
+                    && details.contains("Row 4 failed: Medication \"Demo Duplicate\". Quantity was not a valid whole number.")
+                    && details.contains("Row 5 failed: Medication \"Save Failure\". Medication could not be saved to the inventory.")
                     && details.contains("Row 6 failed: Medication name was missing.")
                     && details.contains("Row 6 failed: Quantity was missing.")
                     && !details.contains("internal database error");

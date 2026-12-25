@@ -16,7 +16,43 @@ function element(value = '') {
         fire(name, event = {}) { this.listeners[name](event); }, focus() {}
     };
 }
-function preview(entries) {
+test('repeat filename requires confirmation and cancel permits selecting the same file again', async () => {
+    const file = element('correct5.csv');
+    file.dataset = { namesUrl: '/trip/import-names' };
+    file.files = [{ name: 'correct5.csv' }];
+    let submitted = 0, prompts = 0, proceed = false;
+    const dialog = element(), message = element();
+    message.replaceChildren = (...children) => { message.children = children; };
+    dialog.showModal = () => {
+        prompts++;
+        assert.equal(message.children[1].tagName, 'strong');
+        assert.equal(message.children[1].textContent, 'correct5.csv');
+        if (proceed) dialog.returnValue = 'upload';
+        dialog.fire('close');
+    };
+    const controls = { inventoryCsvFile: file, inventoryUploadDialog: dialog,
+        uploadDialogMessage: message, uploadDialogTitle: element(), uploadDialogConfirm: element() };
+    file.form = { submit() { assert.equal(file.disabled, false); submitted++; } };
+    vm.runInNewContext(source, {
+        document: { readyState: 'complete', getElementById: id => controls[id], createElement: tagName => ({ tagName }) },
+        fetch: async () => ({ ok: true, json: async () => ['Correct5.csv'] })
+    });
+    await file.listeners.change();
+    assert.equal(file.value, '');
+    assert.equal(submitted, 0);
+    proceed = true;
+    await file.listeners.change();
+    assert.equal(submitted, 1);
+    proceed = false;
+    await file.listeners.change();
+    assert.equal(submitted, 1);
+    file.files = [{ name: 'different.csv' }];
+    await file.listeners.change();
+    assert.equal(submitted, 2);
+    assert.equal(prompts, 3);
+});
+
+function preview(entries, inventory = []) {
     const rows = entries.map(([name, quantity]) => {
         const row = element();
         row.name = element(name); row.quantity = element(quantity);
@@ -43,11 +79,12 @@ function preview(entries) {
     rows.forEach(row => { row.parentNode = parent; });
     const form = { querySelectorAll(selector) {
         if (selector === '[data-preview-row]') return rows;
+        if (selector === '[data-inventory-name]') return inventory.map(([value, stock]) => ({ value, dataset: { stock: String(stock) } }));
         return rows.map(row => ({ '.preview-remove': row.remove, '.preview-combine': row.combine,
             '.preview-removed-value': row.removed })[selector]);
     } };
     vm.runInNewContext(source, { setTimeout: fn => fn(), document: { readyState: 'complete', getElementById(id) {
-        return id === 'inventoryImportPreviewForm' ? form : { requestSubmit() { state.canceled = true; } };
+        return id === 'inventoryImportPreviewForm' ? form : id === 'inventoryCsvFile' ? null : { requestSubmit() { state.canceled = true; } };
     } } });
     return state;
 }
@@ -91,6 +128,25 @@ test('overflow leaves all rows unchanged', () => {
     assert.equal(rows[0].quantity.value, '2147483647');
     assert.equal(rows[1].removed.value, 'false');
 });
+test('negative adjustments require an existing medication and recheck after renaming', () => {
+    const { rows: [row] } = preview([['New', '-2']], [['Existing', 5]]);
+    assert.equal(row.quantityError.textContent, 'This medication does not exist in the inventory. Please enter a non-negative quantity.');
+    row.name.value = 'Existing'; row.name.fire('input');
+    assert.equal(row.quantityError.textContent, '');
+    row.name.value = 'New'; row.name.fire('input');
+    assert.equal(row.status.textContent, '\u2717');
+    row.quantity.value = '0'; row.quantity.fire('input');
+    assert.equal(row.quantityError.textContent, '');
+});
+
+test('subtracting more than stock fails until the adjustment leaves zero', () => {
+    const { rows: [row] } = preview([['Aspirin', '-6']], [['Aspirin', 5]]);
+    assert.equal(row.quantityError.textContent, 'Quantity cannot reduce inventory below zero. Current inventory: 5');
+    row.quantity.value = '-5'; row.quantity.fire('input');
+    assert.equal(row.quantityError.textContent, '');
+    assert.equal(row.status.textContent, '\u2713');
+});
+
 test('signed quantities and exact case-sensitive names match the importer', () => {
     const { rows } = preview([['Demo', '-10'], ['Demo', '+20'], ['demo', '3']]);
     rows[0].combine.fire('click');
@@ -101,6 +157,14 @@ test('removing the last row still cancels', () => {
     const state = preview([['Demo', '10']]);
     state.rows[0].remove.fire('click');
     assert.equal(state.canceled, true);
+});
+
+test('an oversized quantity clears at the maximum', () => {
+    const { rows: [row] } = preview([['Demo', '2147483648']]);
+    assert.equal(row.quantityError.textContent, 'Quantity cannot exceed 2,147,483,647.');
+    row.quantity.value = '2147483647';
+    row.quantity.fire('input');
+    assert.equal(row.quantityError.textContent, '');
 });
 
 test('missing quantity is distinct from a nonnumeric quantity', () => {

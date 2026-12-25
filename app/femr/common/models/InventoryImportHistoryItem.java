@@ -3,11 +3,68 @@ package femr.common.models;
 import java.sql.Timestamp;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Collections;
 
 /** A completed CSV submission, including the medications saved during that attempt. */
 public class InventoryImportHistoryItem {
+    private long attemptId;
+    private final java.util.List<UndoOption> undoOptions = new java.util.ArrayList<>();
+    private final java.util.List<String> undone = new java.util.ArrayList<>();
+    public long getAttemptId() { return attemptId; }
+    public void setAttemptId(long value) { attemptId = value; }
+    public List<UndoOption> getUndoOptions() { return undoOptions; }
+    public List<String> getUndone() { return undone; }
+    private final java.util.Set<String> undoneNames = new java.util.HashSet<>();
+    public void addUndone(String name, String result) {
+        undoneNames.add(name.replace('\n', ' ').replace('\r', ' '));
+        undone.add(name + (result == null ? "" : "removed".equals(result)
+                ? " (Removed from inventory)" : " (Quantity returned to " + result + ")"));
+    }
+    public boolean isUndone(String name) { return undoneNames.contains(name); }
+
+    public static final class UndoOption {
+        private final int inventoryId;
+        private final long latest;
+        private final String description;
+        public UndoOption(int inventoryId, long latest, String description) {
+            this.inventoryId = inventoryId;
+            this.latest = latest;
+            this.description = description;
+        }
+        public int getInventoryId() { return inventoryId; }
+        public long getLatest() { return latest; }
+        public String getDescription() { return description; }
+    }
+    private List<InventoryImportHistoryItem> attempts;
+    public List<InventoryImportHistoryItem> getAttempts() {
+        return attempts == null ? Collections.singletonList(this) : attempts;
+    }
+    public static InventoryImportHistoryItem summarize(List<InventoryImportHistoryItem> attempts,
+                                                       List<InventoryImportHistoryItem> allAttempts) {
+        if (allAttempts.size() == 1) return allAttempts.get(0);
+        InventoryImportHistoryItem first = attempts.get(0);
+        InventoryImportHistoryItem last = attempts.get(attempts.size() - 1);
+        Integer totalAdded = null, totalUpdated = null;
+        for (InventoryImportHistoryItem attempt : attempts) {
+            if (attempt.added != null) totalAdded = (totalAdded == null ? 0 : totalAdded) + attempt.added;
+            if (attempt.updated != null) totalUpdated = (totalUpdated == null ? 0 : totalUpdated) + attempt.updated;
+        }
+        InventoryImportHistoryItem summary = new InventoryImportHistoryItem(first.uploadedBy, first.filename,
+                first.uploadedAt, last.successful, totalAdded, totalUpdated);
+        summary.attempts = Collections.unmodifiableList(allAttempts);
+        return summary;
+    }
     private final String uploadedBy, filename;
     private final Timestamp uploadedAt;
+    private final Timestamp completedAt;
+    public long getUploadedMillis() { return uploadedAt.getTime(); }
+    public Long getCompletedMillis() { return completedAt == null ? null : completedAt.getTime(); }
+    private static final DateTimeFormatter ATTEMPT_TIME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
+    public String getCompletedAt() {
+        return completedAt == null ? null : ATTEMPT_TIME.format(completedAt.toInstant());
+    }
     private final boolean successful;
     private final Integer added, updated;
     private final String errorDetails;
@@ -25,6 +82,12 @@ public class InventoryImportHistoryItem {
     public InventoryImportHistoryItem(String uploadedBy, String filename, Timestamp uploadedAt,
                                       boolean successful, Integer added, Integer updated, String errorDetails,
                                       String addedDetails, String updatedDetails) {
+        this(uploadedBy, filename, uploadedAt, successful, added, updated, errorDetails, addedDetails, updatedDetails, null);
+    }
+    public InventoryImportHistoryItem(String uploadedBy, String filename, Timestamp uploadedAt,
+                                      boolean successful, Integer added, Integer updated, String errorDetails,
+                                      String addedDetails, String updatedDetails, Timestamp completedAt) {
+        this.completedAt = completedAt;
         this.uploadedBy = uploadedBy; this.filename = filename; this.uploadedAt = uploadedAt;
         this.successful = successful; this.added = added; this.updated = updated;
         this.errorDetails = errorDetails;
