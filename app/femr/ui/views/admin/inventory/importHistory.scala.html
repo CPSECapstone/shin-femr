@@ -2,9 +2,9 @@
 @import femr.ui.controllers.admin.routes.InventoryController
 @import femr.ui.views.html.layouts.admin
 @styles = {<link rel="stylesheet" href="@assets.path("css/admin/inventory.css")">}
-@medicationDetail(line: String) = {
+@medicationDetail(line: String, attempt: femr.common.models.InventoryImportHistoryItem) = {
     @defining(line.lastIndexOf(" — ")) { split =>
-        <p class="inventory-import-history__reason inventory-import-history__medication-detail">@if(split > 0) {<strong>@line.substring(0, split)</strong>@line.substring(split)} else {@line}</p>
+        <p class="inventory-import-history__reason inventory-import-history__medication-detail @if(split > 0 && attempt.isUndone(line.substring(0, split))) {history-undone}">@if(split > 0) {<strong>@line.substring(0, split)</strong>@line.substring(split)} else {@line}</p>
     }
 }
 @admin("Import History", currentUser, styles = styles, assets = assets) {
@@ -17,6 +17,7 @@
             <a class="admin-button admin-button--secondary" href="@InventoryController.manageGet(trip.getId)">Back to inventory</a>
         </div>
         <p>This trip keeps the 25 most recently submitted filenames. Each row shows the latest upload’s result and totals, including corrections. Open Details to see all uploads and attempts.</p>
+        <div id="undo-result" role="status"></div>
         @if(items.isEmpty) {
             <p>No import history yet. History is available for imports made after this feature was added.</p>
         } else {
@@ -26,7 +27,7 @@
                     <tbody>
                     @for((item, index) <- items.toArray.toSeq.map(_.asInstanceOf[femr.common.models.InventoryImportHistoryItem]).zipWithIndex) {
                         <tr class="inventory-import-history__@if(item.getSuccessful){success}else{@if(item.getOutcome == "Partially successful"){partial}else{failed}}">
-                            <td>@item.getUploadedAt</td><td>@item.getUploadedBy</td>
+                            <td><time data-femr-time="@item.getUploadedMillis" data-minutes>@item.getUploadedAt</time></td><td>@item.getUploadedBy</td>
                             <td>@item.getFilename</td>
                             <td>@item.getOutcome @if(item.getAttempts.size > 1) {<small>(@item.getAttempts.size attempts)</small>}</td>
                             <td>@if(item.getAdded != null) {@item.getAdded} else {—}</td>
@@ -37,16 +38,40 @@
                             <td colspan="7">
                                 <div class="inventory-import-history__upload">
                                 @for((attempt, number) <- item.getAttempts.toArray.toSeq.map(_.asInstanceOf[femr.common.models.InventoryImportHistoryItem]).zipWithIndex.reverse) {
-                                <div class="inventory-import-history__attempt inventory-import-history__@if(attempt.getSuccessful){success}else{@if(attempt.getOutcome == "Partially successful"){partial}else{failed}}">
-                                    <strong>Attempt @(number + 1) &mdash; @attempt.getOutcome</strong>
-                                @if(attempt.getCompletedAt != null) {
-                                    <div class="inventory-import-history__time">@attempt.getCompletedAt &mdash; @attempt.getUploadedBy</div>
-                                }
+                                <div id="history-attempt-@attempt.getAttemptId" class="inventory-import-history__attempt inventory-import-history__@if(attempt.getSuccessful){success}else{@if(attempt.getOutcome == "Partially successful"){partial}else{failed}}">
+                                <div class="history-attempt-header">
+                                    <div>
+                                        <strong>Attempt @(number + 1) &mdash; @attempt.getOutcome</strong>
+                                        @if(attempt.getCompletedAt != null) {
+                                            <div class="inventory-import-history__time"><time data-femr-time="@attempt.getCompletedMillis">@attempt.getCompletedAt</time> &mdash; @attempt.getUploadedBy</div>
+                                        }
+                                    </div>
+                                    <div class="history-undo-summary">
+                                        @if(attempt.getUndoOptions.isEmpty) {
+                                            @if(!attempt.getUndone.isEmpty) {
+                                                <strong class="history-undo-complete">Attempt @(number + 1) Completely Undone</strong>
+                                            } else {
+                                                <small>@if(attempt.getAdded != null && attempt.getAdded == 0 && attempt.getUpdated != null && attempt.getUpdated == 0) {No changes to undo} else {No saved snapshot}</small>
+                                            }
+                                        }
+                                        @for(name <- attempt.getUndone) { <div class="history-undone"><strong>Undone</strong> &mdash; @name</div> }
+                                    </div>
+                                    @if(!attempt.getUndoOptions.isEmpty) {
+                                        <button type="button" class="admin-chip-button undo-import" data-undo="@attempt.getAttemptId">Undo</button>
+                                        <template id="choices-@attempt.getAttemptId">
+                                            @for(choice <- attempt.getUndoOptions) {
+                                                <option value="@choice.getInventoryId" data-latest="@choice.getLatest">@choice.getDescription</option>
+                                            }
+                                        </template>
+                                    } else {
+                                        <button type="button" class="admin-chip-button undo-import" disabled>Undo</button>
+                                    }
+                                </div>
                                 <div class="inventory-import-history__columns">
                                     <section>
                                         <h3>Added Medications</h3>
                                         @if(attempt.getAddedDetails != null && !attempt.getAddedDetails.isEmpty) {
-                                            @for(line <- attempt.getAddedDetails.split("\n")) {@medicationDetail(line)}
+                                            @for(line <- attempt.getAddedDetails.split("\n")) {@medicationDetail(line, attempt)}
                                         } else {
                                             @if(attempt.getAdded != null && attempt.getAdded == 0) {<p>None</p>} else {<p>Details unavailable</p>}
                                         }
@@ -54,7 +79,7 @@
                                     <section>
                                         <h3>Updated Medications</h3>
                                         @if(attempt.getUpdatedDetails != null && !attempt.getUpdatedDetails.isEmpty) {
-                                            @for(line <- attempt.getUpdatedDetails.split("\n")) {@medicationDetail(line)}
+                                            @for(line <- attempt.getUpdatedDetails.split("\n")) {@medicationDetail(line, attempt)}
                                         } else {
                                             @if(attempt.getUpdated != null && attempt.getUpdated == 0) {<p>None</p>} else {<p>Details unavailable</p>}
                                         }
@@ -82,5 +107,24 @@
         }
 
     </section>
+    <dialog id="undo-dialog" class="inventory-upload-dialog" aria-labelledby="undo-title">
+        <form method="post" action="@InventoryController.undoImport(trip.getId)">
+            <div class="undo-heading">
+                <h2 class="admin-section__title" id="undo-title">Undo medication changes?</h2>
+                <button type="button" id="undo-close" aria-label="Close undo dialog">&times;</button>
+            </div>
+            <p>This will undo the selected medication’s changes from this attempt and all subsequent attempts.</p>
+            <input type="hidden" name="attempt">
+            <input type="hidden" name="latest">
+            <label for="undo-medication">Medication and result</label>
+            <select id="undo-medication" name="inventory" class="fSelect" required></select>
+            <p id="undo-description"></p>
+            <p role="alert" id="undo-error"></p>
+            <div class="inventory-upload-dialog__actions">
+                <button type="button" class="admin-button admin-button--secondary" id="undo-cancel">Cancel</button>
+                <button type="submit" class="admin-button admin-button--primary" id="undo-confirm">Confirm undo</button>
+            </div>
+        </form>
+    </dialog>
     <script src="@assets.path("js/admin/inventory-import-history.js")"></script>
 }

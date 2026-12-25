@@ -487,6 +487,7 @@ public class InventoryService implements IInventoryService {
         long numberOfRowsAdded = 0;
         Set<Integer> added = new HashSet<>(), updated = new HashSet<>();
         List<String> addedDetails = new ArrayList<>(), updatedDetails = new ArrayList<>();
+        List<InventoryImportChange> changes = new ArrayList<>();
         ArrayList<String> CSV_FORMAT_ERRORS = new ArrayList<>(); // No parsing during submit, thus this will stay empty
         HashMap<Long, CSVSubmitEditItem> edits = csvSubmitItem.getEdits();
         HashSet<Long> deletions = csvSubmitItem.getDeletions();
@@ -570,6 +571,8 @@ public class InventoryService implements IInventoryService {
 
             // TODO: Currently, if the medication name isn't an exact match, create a new entry. May want to update this later
             boolean entryExists = (entry != null);
+            java.sql.Timestamp previousTime = entryExists && entry.getTimeAdded() != null
+                    ? new java.sql.Timestamp(entry.getTimeAdded().getMillis()) : null;
             int medicationId = entryExists
                     ? entry.getMedication().getId()
                     : medicationRepository.createNewMedication(medication).getId();
@@ -600,6 +603,12 @@ public class InventoryService implements IInventoryService {
             }
             if (!entryExists) added.add(medicationId);
             else if (!added.contains(medicationId)) updated.add(medicationId);
+            IMedicationInventory saved = iMedicationInventoryByFullname.get(medication);
+            if (saved != null && saved.getId() > 0 && saved.getQuantityInitial() != null) {
+                changes.add(new InventoryImportChange(saved.getId(), medicationId, medication,
+                        entryExists ? quantityBefore : null, quantityBefore + quantity,
+                        saved.getQuantityInitial(), previousTime));
+            }
             String savedDetail = medication.replace('\n', ' ').replace('\r', ' ')
                     + " — quantity added: " + quantity;
             if (!entryExists) addedDetails.add(savedDetail);
@@ -618,6 +627,7 @@ public class InventoryService implements IInventoryService {
                 csvImportRowItemsClientCopy,
                 CSV_FORMAT_ERRORS
         );
+        csvImportItem.getChanges().addAll(changes);
         csvImportItem.setMedicationCounts(added.size(), updated.size());
         csvImportItem.setMedicationDetails(String.join("\n", addedDetails), String.join("\n", updatedDetails));
         response.setResponseObject(csvImportItem);

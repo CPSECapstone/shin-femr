@@ -46,6 +46,15 @@ public class InventoryImportHistoryServiceTest {
                 if (!sql.trim().isEmpty()) statement.execute(sql.trim());
             }
         }
+        String changes = new String(Files.readAllBytes(Paths.get("conf/evolutions/default/134.sql")), StandardCharsets.UTF_8);
+        try (Statement statement = keepAlive.createStatement()) {
+            statement.execute(changes.split("# --- !Downs")[0].replace("# --- !Ups", "")
+                    .replace("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", "").trim());
+            statement.execute("ALTER TABLE inventory_import_changes ADD COLUMN undo_result VARCHAR(16) NULL");
+            statement.execute("CREATE TABLE medication_inventories(id INT PRIMARY KEY,mission_trip_id INT, medication_id INT,"
+                    + "quantity_current INT,quantity_initial INT,timeAdded DATETIME,isDeleted DATETIME)");
+            statement.execute("INSERT INTO medication_inventories VALUES (1,1,11,15,10,NULL,NULL),(2,1,12,8,8,NULL,NULL)");
+        }
         when(database.getConnection()).thenAnswer(call -> DriverManager.getConnection(url));
         history = new InventoryImportHistoryService(database);
         user = mock(CurrentUser.class);
@@ -54,6 +63,73 @@ public class InventoryImportHistoryServiceTest {
         when(user.getLastName()).thenReturn("Tester");
     }
     @After public void cleanup() throws Exception { keepAlive.close(); }
+
+    private long change(String file, Integer before, int after) throws Exception {
+        try (Statement statement = keepAlive.createStatement()) {
+            statement.executeUpdate("UPDATE medication_inventories SET quantity_current=" + after + " WHERE id=1");
+        }
+        InventoryImportResponse result = new InventoryImportResponse();
+        result.complete(before == null ? 1 : 0, before == null ? 0 : 1);
+        result.getChanges().add(new femr.common.models.InventoryImportChange(1, 11, "Demo", before, after, 10, null));
+        history.record(1, user, file, uploadedAt, result);
+        return history.list(1).get(0).getAttempts().stream().mapToLong(InventoryImportHistoryItem::getAttemptId).max().getAsLong();
+    }
+
+    private int scalar(String sql) throws Exception {
+        try (Statement statement = keepAlive.createStatement(); ResultSet rows = statement.executeQuery(sql)) {
+            assertTrue(rows.next());
+            return rows.getInt(1);
+        }
+    }
+
+    @Test public void undoOnlySelectedMedicationAcrossFilesAndPreserveHistory() throws Exception {
+        long first = change("a.csv", 10, 15);
+        InventoryImportResponse mixed = new InventoryImportResponse();
+        mixed.complete(1, 1);
+        mixed.addError("3", "Missing quantity");
+        mixed.getChanges().add(new femr.common.models.InventoryImportChange(2, 12, "Other", null, 8, 8, null));
+        mixed.getChanges().add(new femr.common.models.InventoryImportChange(1, 11, "Demo", 15, 15, 10, null));
+        history.record(1, user, "partial.csv", uploadedAt, mixed);
+        long last = change("b.csv", 15, 25);
+        assertFalse(history.undo(2, first, 1, last, 7));
+        assertFalse(history.undo(1, first, 1, first, 7));
+        assertFalse(history.undo(1, first, 2, last, 7));
+        assertTrue(history.undo(1, first, 1, last, 7));
+        assertFalse(history.undo(1, first, 1, last, 7));
+        assertEquals(10, scalar("SELECT quantity_current FROM medication_inventories WHERE id=1"));
+        assertEquals(8, scalar("SELECT quantity_current FROM medication_inventories WHERE id=2 AND isDeleted IS NULL"));
+        assertEquals(3, scalar("SELECT COUNT(*) FROM inventory_import_changes WHERE undone_by=7"));
+        assertEquals(1, history.list(1).get(1).getUndoOptions().size());
+        String restored = "Demo (Quantity returned to 10)";
+        assertTrue(history.list(1).get(1).isUndone("Demo"));
+        assertFalse(history.list(1).get(1).isUndone("Other"));
+        assertFalse(history.list(1).get(1).isUndone("Demo 2"));
+        assertEquals(restored, history.list(1).get(1).getUndone().get(0));
+        assertEquals(restored, history.list(1).get(0).getUndone().get(0));
+        try (Statement sql = keepAlive.createStatement()) {
+            sql.executeUpdate("UPDATE inventory_import_changes SET undo_result=NULL");
+        }
+        assertEquals(restored, history.list(1).get(0).getUndone().get(0));
+    }
+
+    @Test public void undoAdditionSoftDeletesOnlyTheTripItem() throws Exception {
+        long first = change("new.csv", null, 10);
+        long last = change("new.csv", 10, 30);
+        assertTrue(history.undo(1, first, 1, last, 7));
+        assertEquals(1, scalar("SELECT COUNT(*) FROM medication_inventories WHERE id=1 AND isDeleted IS NOT NULL"));
+        assertEquals("Demo (Removed from inventory)", history.list(1).get(0).getAttempts().get(1).getUndone().get(0));
+        assertTrue(history.list(1).get(0).getAttempts().get(0).isUndone("Demo"));
+    }
+
+    @Test public void interveningStockChangesBlockUndoWithoutPartialWrites() throws Exception {
+        long first = change("a.csv", 10, 15);
+        long last = change("b.csv", 12, 22);
+        assertFalse(history.undo(1, first, 1, last, 7));
+        assertEquals(22, scalar("SELECT quantity_current FROM medication_inventories WHERE id=1"));
+        keepAlive.createStatement().executeUpdate("UPDATE medication_inventories SET quantity_current=20 WHERE id=1");
+        assertFalse(history.undo(1, last, 1, last, 7));
+        assertEquals(0, scalar("SELECT COUNT(*) FROM inventory_import_changes WHERE undone_at IS NOT NULL"));
+    }
 
     @Test public void persistsCountsUploaderFilenameAndUploadTime() throws Exception {
         InventoryImportResponse result = new InventoryImportResponse();

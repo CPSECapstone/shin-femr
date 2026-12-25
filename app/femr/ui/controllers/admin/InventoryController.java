@@ -438,6 +438,26 @@ public class InventoryController extends Controller {
         }
     }
 
+    public Result undoImport(int tripId) {
+        CurrentUser user = sessionService.retrieveCurrentUserSession();
+        if (user == null) return unauthorized();
+        if (!"XMLHttpRequest".equals(request().getHeader("X-Requested-With"))) return forbidden();
+        DynamicForm form = formFactory.form().bindFromRequest();
+        try {
+            long attempt = Long.parseLong(form.get("attempt"));
+            long latest = Long.parseLong(form.get("latest"));
+            int inventory = Integer.parseInt(form.get("inventory"));
+            if (attempt <= 0 || latest < attempt || inventory <= 0) return badRequest();
+            return importHistoryService.undo(tripId, attempt, inventory, latest, user.getId())
+                    ? noContent() : status(409);
+        } catch (NumberFormatException invalid) {
+            return badRequest();
+        } catch (java.sql.SQLException error) {
+            Logger.error("Could not undo inventory import", error);
+            return internalServerError();
+        }
+    }
+
     public Result importHistoryGet(int tripId) {
         CurrentUser user = sessionService.retrieveCurrentUserSession();
         ServiceResponse<MissionTripItem> trip = missionTripService.retrieveAllTripInformationByTripId(tripId);
@@ -600,6 +620,7 @@ public class InventoryController extends Controller {
             if (remaining != null) {
                 result.complete(remaining.getMedicationsAdded(), remaining.getMedicationsUpdated());
                 result.setMedicationDetails(remaining.getAddedDetails(), remaining.getUpdatedDetails());
+                result.getChanges().addAll(remaining.getChanges());
             }
             if (response.hasErrors() || remaining == null) {
                 result.addError("import", "The import could not be completed. Check the inventory before retrying.");

@@ -253,6 +253,7 @@ public class InventoryServiceTest {
     public void testSubmitCSVUpdatesExistingMedication() {
         DateTime originalTimeAdded = new DateTime(2020, 1, 1, 0, 0);
         IMedicationInventory aspirinInventory = createInventory(createMedication(1, "Aspirin"), 5, originalTimeAdded);
+        when(aspirinInventory.getId()).thenReturn(101);
         stubExistingInventory(aspirinInventory);
         when(medicationRepository.retrieveMedicationInventoryByMedicationIdAndTripId(1, TRIP_ID)).thenReturn(aspirinInventory);
         stubSaveReturnsArgument();
@@ -263,6 +264,10 @@ public class InventoryServiceTest {
         assertEquals(0, result.getMedicationsAdded());
         assertEquals(1, result.getMedicationsUpdated());
         assertEquals("Aspirin — quantity added: 25 (before: 5, after: 30)", result.getUpdatedDetails());
+        assertEquals(101, result.getChanges().get(0).inventoryId);
+        assertEquals(Integer.valueOf(5), result.getChanges().get(0).before);
+        assertEquals(30, result.getChanges().get(0).after);
+        assertEquals(originalTimeAdded.getMillis(), result.getChanges().get(0).previousTime.getTime());
         assertEquals("", result.getAddedDetails());
         assertEquals(1, result.getNumberOfRowsAdded());
         assertTrue(result.getCSVImportRowItems().isEmpty());

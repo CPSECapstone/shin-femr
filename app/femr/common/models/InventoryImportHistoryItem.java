@@ -8,6 +8,34 @@ import java.util.Collections;
 
 /** A completed CSV submission, including the medications saved during that attempt. */
 public class InventoryImportHistoryItem {
+    private long attemptId;
+    private final java.util.List<UndoOption> undoOptions = new java.util.ArrayList<>();
+    private final java.util.List<String> undone = new java.util.ArrayList<>();
+    public long getAttemptId() { return attemptId; }
+    public void setAttemptId(long value) { attemptId = value; }
+    public List<UndoOption> getUndoOptions() { return undoOptions; }
+    public List<String> getUndone() { return undone; }
+    private final java.util.Set<String> undoneNames = new java.util.HashSet<>();
+    public void addUndone(String name, String result) {
+        undoneNames.add(name.replace('\n', ' ').replace('\r', ' '));
+        undone.add(name + (result == null ? "" : "removed".equals(result)
+                ? " (Removed from inventory)" : " (Quantity returned to " + result + ")"));
+    }
+    public boolean isUndone(String name) { return undoneNames.contains(name); }
+
+    public static final class UndoOption {
+        private final int inventoryId;
+        private final long latest;
+        private final String description;
+        public UndoOption(int inventoryId, long latest, String description) {
+            this.inventoryId = inventoryId;
+            this.latest = latest;
+            this.description = description;
+        }
+        public int getInventoryId() { return inventoryId; }
+        public long getLatest() { return latest; }
+        public String getDescription() { return description; }
+    }
     private List<InventoryImportHistoryItem> attempts;
     public List<InventoryImportHistoryItem> getAttempts() {
         return attempts == null ? Collections.singletonList(this) : attempts;
@@ -30,6 +58,8 @@ public class InventoryImportHistoryItem {
     private final String uploadedBy, filename;
     private final Timestamp uploadedAt;
     private final Timestamp completedAt;
+    public long getUploadedMillis() { return uploadedAt.getTime(); }
+    public Long getCompletedMillis() { return completedAt == null ? null : completedAt.getTime(); }
     private static final DateTimeFormatter ATTEMPT_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC);
     public String getCompletedAt() {
