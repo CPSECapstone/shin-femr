@@ -91,11 +91,11 @@ public class InventoryImportHistoryServiceTest {
         mixed.getChanges().add(new femr.common.models.InventoryImportChange(1, 11, "Demo", 15, 15, 10, null));
         history.record(1, user, "partial.csv", uploadedAt, mixed);
         long last = change("b.csv", 15, 25);
-        assertFalse(history.undo(2, first, 1, last, 7));
-        assertFalse(history.undo(1, first, 1, first, 7));
-        assertFalse(history.undo(1, first, 2, last, 7));
-        assertTrue(history.undo(1, first, 1, last, 7));
-        assertFalse(history.undo(1, first, 1, last, 7));
+        assertTrue(history.undo(2, first, 1, last, 7).get().contains("no longer active"));
+        assertTrue(history.undo(1, first, 1, first, 7).get().contains("latest import"));
+        assertTrue(history.undo(1, first, 2, last, 7).isPresent());
+        assertFalse(history.undo(1, first, 1, last, 7).isPresent());
+        assertTrue(history.undo(1, first, 1, last, 7).get().contains("already undone"));
         assertEquals(10, scalar("SELECT quantity_current FROM medication_inventories WHERE id=1"));
         assertEquals(8, scalar("SELECT quantity_current FROM medication_inventories WHERE id=2 AND isDeleted IS NULL"));
         assertEquals(3, scalar("SELECT COUNT(*) FROM inventory_import_changes WHERE undone_by=7"));
@@ -115,7 +115,7 @@ public class InventoryImportHistoryServiceTest {
     @Test public void undoAdditionSoftDeletesOnlyTheTripItem() throws Exception {
         long first = change("new.csv", null, 10);
         long last = change("new.csv", 10, 30);
-        assertTrue(history.undo(1, first, 1, last, 7));
+        assertFalse(history.undo(1, first, 1, last, 7).isPresent());
         assertEquals(1, scalar("SELECT COUNT(*) FROM medication_inventories WHERE id=1 AND isDeleted IS NOT NULL"));
         assertEquals("Demo (Removed from inventory)", history.list(1).get(0).getAttempts().get(1).getUndone().get(0));
         assertTrue(history.list(1).get(0).getAttempts().get(0).isUndone("Demo"));
@@ -124,10 +124,11 @@ public class InventoryImportHistoryServiceTest {
     @Test public void interveningStockChangesBlockUndoWithoutPartialWrites() throws Exception {
         long first = change("a.csv", 10, 15);
         long last = change("b.csv", 12, 22);
-        assertFalse(history.undo(1, first, 1, last, 7));
+        assertTrue(history.undo(1, first, 1, last, 7).get().contains("ended with 15, but the next started with 12"));
         assertEquals(22, scalar("SELECT quantity_current FROM medication_inventories WHERE id=1"));
         keepAlive.createStatement().executeUpdate("UPDATE medication_inventories SET quantity_current=20 WHERE id=1");
-        assertFalse(history.undo(1, last, 1, last, 7));
+        assertEquals("The latest import left 22 in stock. The current quantity is 20.",
+                history.undo(1, last, 1, last, 7).get());
         assertEquals(0, scalar("SELECT COUNT(*) FROM inventory_import_changes WHERE undone_at IS NOT NULL"));
     }
 

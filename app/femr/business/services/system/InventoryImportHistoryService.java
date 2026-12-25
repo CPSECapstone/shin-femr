@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Optional;
 
 /** Persistence for import results, kept separate from the changing CSV parser. */
 public class InventoryImportHistoryService {
@@ -169,13 +170,14 @@ public class InventoryImportHistoryService {
         }
     }
 
-    public boolean undo(int trip, long attempt, int inventory, long latest, int actor) throws SQLException {
+    /** Empty on success, otherwise a user-facing reason for rolling back. */
+    public Optional<String> undo(int trip, long attempt, int inventory, long latest, int actor) throws SQLException {
         try (Connection db = database.getConnection()) {
             db.setAutoCommit(false);
             try {
-                boolean ok = restore(db, trip, attempt, inventory, latest, actor);
-                if (ok) db.commit(); else db.rollback();
-                return ok;
+                Optional<String> blocked = restore(db, trip, attempt, inventory, latest, actor);
+                if (blocked.isPresent()) db.rollback(); else db.commit();
+                return blocked;
             } catch (SQLException | RuntimeException error) {
                 db.rollback();
                 throw error;
@@ -183,7 +185,7 @@ public class InventoryImportHistoryService {
         }
     }
 
-    private boolean restore(Connection db, int trip, long attempt, int inventory, long latest, int actor) throws SQLException {
+    private Optional<String> restore(Connection db, int trip, long attempt, int inventory, long latest, int actor) throws SQLException {
         int medication, initial, quantity;
         Timestamp time;
         try (PreparedStatement lock = db.prepareStatement("SELECT medication_id,quantity_initial,quantity_current,timeAdded "
@@ -191,7 +193,7 @@ public class InventoryImportHistoryService {
             lock.setInt(1, trip);
             lock.setInt(2, inventory);
             try (ResultSet row = lock.executeQuery()) {
-                if (!row.next()) return false;
+                if (!row.next()) return Optional.of("This medication is no longer active in this trip’s inventory.");
                 medication = row.getInt(1);
                 initial = row.getInt(2);
                 quantity = row.getInt(3);
@@ -211,9 +213,23 @@ public class InventoryImportHistoryService {
             try (ResultSet rows = chain.executeQuery()) {
                 while (rows.next()) {
                     oldest = rows.getLong("attempt_id");
-                    if ((count == 0 && oldest != latest) || remove || rows.getInt("medication_id") != medication
-                            || rows.getInt("initial_stock") != initial || rows.getInt("quantity_after") != quantity
-                            || !java.util.Objects.equals(time, rows.getTimestamp("saved_time"))) return false;
+                    if (count == 0 && oldest != latest)
+                        return Optional.of("The latest import for this medication has changed. Refresh Import History to review it.");
+                    if (remove || rows.getInt("medication_id") != medication)
+                        return Optional.of("The inventory record no longer matches the imported medication.");
+                    int expected = rows.getInt("quantity_after");
+                    if (expected != quantity) {
+                        if (count == 0) return Optional.of("The latest import left " + expected
+                                + " in stock. The current quantity is " + quantity + ".");
+                        return Optional.of("The quantity changed between imports. One import ended with "
+                                + expected + ", but the next started with " + quantity + ".");
+                    }
+                    if (rows.getInt("initial_stock") != initial)
+                        return Optional.of("The recorded initial quantity was " + rows.getInt("initial_stock")
+                                + ". The inventory now lists an initial quantity of " + initial + ".");
+                    if (!java.util.Objects.equals(time, rows.getTimestamp("saved_time")))
+                        return Optional.of(count == 0 ? "The inventory timestamp changed after the latest import."
+                                : "The inventory timestamps do not match between imports.");
                     quantity = rows.getInt("quantity_before");
                     remove = rows.wasNull();
                     time = rows.getTimestamp("previous_time");
@@ -221,7 +237,8 @@ public class InventoryImportHistoryService {
                 }
             }
         }
-        if (count == 0 || oldest != attempt) return false;
+        if (count == 0 || oldest != attempt)
+            return Optional.of("This change was already undone or is no longer in Import History.");
         try (PreparedStatement update = db.prepareStatement("UPDATE medication_inventories SET "
                 + (remove ? "isDeleted=CURRENT_TIMESTAMP" : "quantity_current=?, timeAdded=?")
                 + " WHERE id=? AND mission_trip_id=?");
@@ -240,7 +257,9 @@ public class InventoryImportHistoryService {
             mark.setInt(3, inventory);
             mark.setLong(4, attempt);
             mark.setLong(5, latest);
-            return mark.executeUpdate() == count;
+            if (mark.executeUpdate() != count)
+                return Optional.of("Import History changed during the undo. Refresh the page before trying again.");
+            return Optional.empty();
         }
     }
 
